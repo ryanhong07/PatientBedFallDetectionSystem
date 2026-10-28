@@ -1,4 +1,4 @@
-# Patient Bed Fall Prevention — Literature Review & Initial Setup
+# Patient Bed Fall Prevention 
 
 This repository contains the literature review, background research, and reference materials for developing a standardized patient bed-fall test setup (joint project between **TUM MIRMI** and **TUM University Hospital**).
 
