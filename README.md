@@ -1,4 +1,4 @@
-# Patient Bed Fall Prevention 
+# Patient Bed Fall Detection System
 
 This repository contains the literature review, background research, and reference materials for developing a standardized patient bed-fall test setup (joint project between **TUM MIRMI** and **TUM University Hospital**).
 
