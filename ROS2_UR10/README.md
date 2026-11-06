@@ -16,10 +16,11 @@ To operate a UR10 using ROS 2 and achieve `moveJ`-style joint motion, the core s
 
 The ROS 2 driver does not directly connect to the robot's underlying control; it requires the robot to be running the **External Control** program. Otherwise, no controller can move the robot.
 
-1. **Install URCap**: Download the `external-control-x.y.z.urcap` file corresponding to the robot's PolyScope version from Universal Robots' official GitHub, copy it to a USB drive, insert it into the teach pendant, and install it following the prompts.
-2. **Create program**: On the teach pendant, create a new program, go to the **Installation** tab, find **External Control**, and set the **Host IP** to the PC's IP address.
-3. **Add program node**: In the program tree, add the **External Control** program node (usually at the beginning of the program).
-4. **Run program**: Switch the robot to **Remote Control** mode (recommended, convenient for ROS 2 to take over), or remain in local mode. Then **play** the External Control program you just created.
+ 1. Install Polyscope [link](https://github.com/UniversalRobots/Universal_Robots_Client_Library#requirements)
+ 2. **Install URCap**: Download the `external-control-x.y.z.urcap` file corresponding to the robot's PolyScope version from Universal Robots' official GitHub, copy it to a USB drive, insert it into the teach pendant, and install it following the prompts.
+3. **Create program**: On the teach pendant, create a new program, go to the **Installation** tab, find **External Control**, and set the **Host IP** to the PC's IP address.
+4. **Add program node**: In the program tree, add the **External Control** program node (usually at the beginning of the program).
+5. **Run program**: Switch the robot to **Remote Control** mode (recommended, convenient for ROS 2 to take over), or remain in local mode. Then **play** the External Control program you just created.
 
 ---
 
@@ -33,3 +34,8 @@ The ROS 2 driver does not directly connect to the robot's underlying control; it
 
 # to be continued
 look into FoxGlove
+
+https://github.com/UniversalRobots/Universal_Robots_ExternalControl_URCap
+https://github.com/UniversalRobots/Universal_Robots_ROS2_Driver
+https://github.com/UniversalRobots/Universal_Robots_Client_Library#requirements
+https://github.com/UniversalRobots/Universal_Robots_Client_Library/blob/master/doc/polyscope_compatibility.rst
