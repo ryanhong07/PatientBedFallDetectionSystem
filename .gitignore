@@ -1,0 +1,15 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE and Editor files
+.vscode/
+.idea/
+
+# Vendor Radar SDK (large binaries & wheels)
+radar_sdk/
+
+# Data recordings
+recordings/
+dummy_recording/
