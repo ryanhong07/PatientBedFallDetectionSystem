@@ -160,7 +160,7 @@ def per_frame_dummy(dummy, t_frames_dummy, frame_period):
 def main():
     p = argparse.ArgumentParser(description="Sync radar trial with CrashSoft dummy accelerometers")
     p.add_argument("--radar", default=None, help="radar .npz (default: latest in recordings/)")
-    p.add_argument("--dummy", required=True, help="ISO-MME test folder / .mme file, or CSV export")
+    p.add_argument("--dummy", default=None, help="ISO-MME test folder / .mme file, or CSV/XLS export (default: latest in dummy_recording/)")
     p.add_argument("--channels", default=None, help="regex to select dummy channels, e.g. 'HEAD|CHST|PELV'")
     p.add_argument("--unit", default="g", help="CSV only: unit of accel columns (g or m/s^2)")
     p.add_argument("--csv-sep", default=None)
@@ -198,9 +198,22 @@ def main():
     events = meta.get("events", [])
     print(f"Radar : {radar_path}  ({len(t_r)} frames, {fps:.2f} Hz, {t_r[-1]:.2f} s)")
 
-    dummy = load_crashsoft(args.dummy, channel_filter=args.channels, sep=args.csv_sep,
+    if args.dummy:
+        dummy_path = args.dummy
+        if not os.path.exists(dummy_path) and os.path.exists(os.path.join(PROJECT_ROOT, dummy_path)):
+            dummy_path = str(PROJECT_ROOT / dummy_path)
+    else:
+        dummy_candidates = sorted([
+            f for f in glob.glob(os.path.join(str(PROJECT_ROOT / "dummy_recording"), "*"))
+            if not os.path.isdir(f) and f.lower().endswith((".csv", ".xls", ".xlsx", ".mme"))
+        ])
+        if not dummy_candidates:
+            raise FileNotFoundError("No dummy recording files found in dummy_recording/")
+        dummy_path = dummy_candidates[-1]
+
+    dummy = load_crashsoft(dummy_path, channel_filter=args.channels, sep=args.csv_sep,
                            decimal=args.csv_decimal, time_scale=args.csv_time_scale, unit=args.unit)
-    print(f"Dummy : {args.dummy}  ({len(dummy.names)} channels, {dummy.fs_hz:.0f} Hz, "
+    print(f"Dummy : {dummy_path}  ({len(dummy.names)} channels, {dummy.fs_hz:.0f} Hz, "
           f"{dummy.time_s[0]:.3f} .. {dummy.time_s[-1]:.3f} s)")
     for n, u in zip(dummy.names, dummy.units):
         print(f"   - {n:<24s} [{u}]")
@@ -209,7 +222,7 @@ def main():
     radar_E = radar_motion_energy(frames, rng_res, args.rmin, rmax)
     t_d_act, d_act = dummy_activity(dummy, frame_T)
 
-    result = {"radar_npz": os.path.basename(radar_path), "dummy_source": args.dummy}
+    result = {"radar_npz": os.path.basename(radar_path), "dummy_source": os.path.basename(dummy_path)}
     lags = scores = None
 
     if args.offset is not None:
