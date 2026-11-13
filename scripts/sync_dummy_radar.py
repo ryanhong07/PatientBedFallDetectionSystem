@@ -25,9 +25,16 @@ import argparse
 import glob
 import json
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
+
+# Add project root to sys.path so 'helpers' package can always be found
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from helpers.crashsoft_loader import load_crashsoft, group_triaxial
 
@@ -168,7 +175,19 @@ def main():
     p.add_argument("--no-show", action="store_true", help="save plot to file without opening interactive window")
     args = p.parse_args()
 
-    radar_path = args.radar or sorted(glob.glob(os.path.join("recordings", "*_trial*.npz")))[-1]
+    radar_candidates = sorted([
+        f for f in glob.glob(os.path.join(str(PROJECT_ROOT / "recordings"), "*.npz"))
+        if not f.endswith("_synced.npz")
+    ])
+    if args.radar:
+        radar_path = args.radar
+        if not os.path.exists(radar_path) and os.path.exists(os.path.join(PROJECT_ROOT, radar_path)):
+            radar_path = str(PROJECT_ROOT / radar_path)
+    else:
+        if not radar_candidates:
+            raise FileNotFoundError("No raw radar trial .npz files found in recordings/")
+        radar_path = radar_candidates[-1]
+
     radar, meta = load_radar(radar_path)
     frames = radar["frames"]
     t_r = radar["timestamps_perf_s"].astype(np.float64)

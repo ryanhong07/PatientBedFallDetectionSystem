@@ -11,23 +11,52 @@ import argparse
 import glob
 import json
 import os
+import sys
+from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy import signal
+
+# Add project root to sys.path so 'helpers' package can always be found
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from helpers.DopplerAlgo import DopplerAlgo
 from helpers.fft_spectrum import fft_spectrum
 
 
 def find_latest_npz(outdir="recordings"):
-    files = sorted(glob.glob(os.path.join(outdir, "*.npz")))
+    target_dir = Path(outdir)
+    if not target_dir.is_absolute() and not target_dir.exists():
+        candidate = PROJECT_ROOT / outdir
+        if candidate.exists():
+            target_dir = candidate
+    # Exclude synchronization output archives (*_synced.npz)
+    files = sorted([
+        f for f in glob.glob(os.path.join(str(target_dir), "*.npz"))
+        if not f.endswith("_synced.npz")
+    ])
     if not files:
-        raise FileNotFoundError(f"No .npz files found in '{outdir}/'.")
+        raise FileNotFoundError(f"No raw trial .npz files found in '{outdir}' (or '{PROJECT_ROOT / outdir}').")
     return files[-1]
 
 
 def load_trial(npz_path):
     data = np.load(npz_path)
+    if "frames" not in data:
+        archive_keys = list(data.keys())
+        if npz_path.endswith("_synced.npz"):
+            raw_candidate = npz_path.replace("_synced.npz", ".npz")
+            if os.path.exists(raw_candidate):
+                raise KeyError(
+                    f"'{npz_path}' is a synchronization output (keys: {archive_keys}), not a raw radar recording. "
+                    f"Please load the raw trial file instead: '{raw_candidate}'"
+                )
+        raise KeyError(
+            f"Expected 'frames' array in '{npz_path}', but found keys: {archive_keys}. "
+            f"Please ensure this file was recorded with record_fall_radar.py."
+        )
     base = os.path.splitext(npz_path)[0]
     json_path = f"{base}_meta.json"
     meta = {}
@@ -125,7 +154,12 @@ def main():
     )
     args = parser.parse_args()
 
-    npz_path = args.file if args.file else find_latest_npz("recordings")
+    if args.file:
+        npz_path = args.file
+        if not os.path.exists(npz_path) and os.path.exists(os.path.join(PROJECT_ROOT, npz_path)):
+            npz_path = str(PROJECT_ROOT / npz_path)
+    else:
+        npz_path = find_latest_npz("recordings")
     print(f"Loading recording: {npz_path}")
     data, meta = load_trial(npz_path)
 

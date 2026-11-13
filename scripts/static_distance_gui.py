@@ -27,8 +27,15 @@
 # ===========================================================================
 
 import argparse
+import os
 import sys
 import time
+from pathlib import Path
+
+# Add project root to sys.path so 'helpers' package can always be found
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from PyQt5 import QtWidgets
 from pyqtgraph.Qt import QtCore
