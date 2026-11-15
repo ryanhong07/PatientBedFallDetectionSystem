@@ -1,21 +1,35 @@
 # ===========================================================================
-# Radar Raw Data Recorder for Ceiling-Mounted Bed Fall Detection
-# Target Sensor: Infineon BGT60TR13C (60 GHz FMCW, 1 TX, 3 RX antennas)
+# Radar + Pressure Mat Synchronized Recorder for Ceiling-Mounted Bed Fall Detection
+# Target Radar  : Infineon BGT60TR13C (60 GHz FMCW, 1 TX, 3 RX antennas)
+# Target Mat    : BedGuard 20-Pixel Pressure Mat + Dual Bed IMUs
 # ===========================================================================
 
 import argparse
 import datetime
 import json
 import os
+import socket
 import sys
+import threading
 import time
+from pathlib import Path
 import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+PRESSURE_SRC_DIR = PROJECT_ROOT / "PressureSensor" / "PlottingScriptTUM" / "src"
+PRESSURE_REC_DIR = PROJECT_ROOT / "mat_recordings"
 
 try:
     import msvcrt
     HAS_MSVCRT = True
 except ImportError:
     HAS_MSVCRT = False
+    import select
+    import termios
+    import tty
 
 from ifxradarsdk import get_version_full
 from ifxradarsdk.fmcw import DeviceFmcw
@@ -37,32 +51,200 @@ KEY_LABELS = {
 }
 
 
-def poll_keypress():
-    """Non-blocking single keypress reader on Windows (msvcrt)."""
-    if not HAS_MSVCRT:
-        return None
-    if msvcrt.kbhit():
-        ch = msvcrt.getwch()
-        # Handle special keys (arrows/function keys prefix with \x00 or \xe0)
-        if ch in ("\x00", "\xe0"):
+class TerminalKeyPoller:
+    """Non-blocking single-key reader that works on both Linux/macOS (termios) and Windows (msvcrt)."""
+    def __init__(self):
+        self.old_settings = None
+        if not HAS_MSVCRT and sys.stdin.isatty():
+            try:
+                self.old_settings = termios.tcgetattr(sys.stdin)
+                tty.setcbreak(sys.stdin.fileno())
+            except Exception:
+                self.old_settings = None
+
+    def poll(self):
+        if HAS_MSVCRT:
             if msvcrt.kbhit():
-                msvcrt.getwch()
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0"):
+                    if msvcrt.kbhit():
+                        msvcrt.getwch()
+                    return None
+                return ch.lower()
             return None
-        return ch.lower()
-    return None
+        else:
+            if self.old_settings is not None:
+                rlist, _, _ = select.select([sys.stdin], [], [], 0)
+                if rlist:
+                    ch = sys.stdin.read(1)
+                    return ch.lower()
+            return None
+
+    def restore(self):
+        if self.old_settings is not None:
+            try:
+                termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self.old_settings)
+            except Exception:
+                pass
+            self.old_settings = None
+
+
+class PressureMatSyncBridge:
+    """
+    Synchronizes Pressure Mat recording with Radar recording & PUSH_START:
+      1. If oob_plotter.py GUI is running (UDP 127.0.0.1:50555), triggers its BedRecorder
+         remotely and receives keypress events ('1'/'f' -> PUSH_START, '2'/'l' -> LANDED_FLOOR).
+      2. Otherwise, if a non-Infineon USB serial port is present and --direct-pressure is used,
+         starts the BedGuard serial reader thread directly in this process.
+    """
+    def __init__(self, enabled=True, rec_dir=None):
+        self.enabled = enabled
+        self.rec_dir = str(rec_dir or PRESSURE_REC_DIR)
+        self.sock = None
+        self.bsh = None
+        self.direct_thread = None
+        self.is_recording = False
+        self.frame_path = None
+        self.imu_path = None
+        self.start_utc_s = None
+        self.start_elapsed_s = None
+
+        if not self.enabled:
+            return
+
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("127.0.0.1", 50556))
+            self.sock.setblocking(False)
+        except Exception:
+            self.sock = None
+
+    def _send_plotter_cmd(self, cmd: str, event_label: str = "") -> dict:
+        if self.sock is None:
+            return {}
+        try:
+            payload = {"cmd": cmd, "directory": self.rec_dir}
+            if event_label:
+                payload["event_label"] = event_label
+            self.sock.sendto(json.dumps(payload).encode("utf-8"), ("127.0.0.1", 50555))
+            # Wait up to 80 ms for GUI reply
+            rlist, _, _ = select.select([self.sock], [], [], 0.08) if not HAS_MSVCRT else ([self.sock], [], [])
+            if rlist:
+                data, _ = self.sock.recvfrom(4096)
+                msg = json.loads(data.decode("utf-8"))
+                if "recording" in msg:
+                    self.is_recording = bool(msg["recording"])
+                    self.frame_path = msg.get("frame_path") or self.frame_path
+                    self.imu_path = msg.get("imu_path") or self.imu_path
+                    return msg
+        except Exception:
+            pass
+        return {}
+
+    def start_direct_serial_if_needed(self):
+        """If oob_plotter GUI is not running, check if a BedGuard serial port is available."""
+        if not self.enabled:
+            return
+        reply = self._send_plotter_cmd("PING")
+        if reply.get("ok"):
+            print(f"[Pressure Sync] Connected to live oob_plotter.py GUI (recording={self.is_recording})")
+            return
+
+        if str(PRESSURE_SRC_DIR) not in sys.path:
+            sys.path.insert(0, str(PRESSURE_SRC_DIR))
+        try:
+            from oob_serial_base import list_ports
+            non_radar_ports = [
+                p.device for p in list_ports.comports()
+                if getattr(p, "vid", None) not in (None, 0x058B)
+                and "ifx" not in (p.description or "").lower()
+                and "infineon" not in (getattr(p, "manufacturer", "") or "").lower()
+            ]
+            if non_radar_ports:
+                import oob_serial_handler_simple as bsh
+                self.bsh = bsh
+                self.bsh.current_serial_port = non_radar_ports[0]
+                self.bsh.stop_serial_event.clear()
+                self.direct_thread = threading.Thread(target=self.bsh.serial_reader, daemon=True)
+                self.direct_thread.start()
+                print(f"[Pressure Sync] Direct USB connection opened on {non_radar_ports[0]}")
+        except Exception:
+            pass
+
+    def start_recording(self, elapsed_s: float, event_label: str = ""):
+        if not self.enabled or self.is_recording:
+            return False
+        now_utc = time.time()
+        reply = self._send_plotter_cmd("START", event_label=event_label)
+        if reply.get("ok"):
+            self.start_utc_s = now_utc
+            self.start_elapsed_s = round(elapsed_s, 6)
+            return True
+        if self.bsh is not None and not self.bsh.recorder.is_recording:
+            self.bsh.recorder.start(self.rec_dir)
+            if event_label:
+                self.bsh.recorder.mark_event(event_label)
+            self.is_recording = True
+            self.frame_path = os.path.abspath(self.bsh.recorder.frame_path)
+            self.imu_path = os.path.abspath(self.bsh.recorder.imu_path)
+            self.start_utc_s = now_utc
+            self.start_elapsed_s = round(elapsed_s, 6)
+            return True
+        return False
+
+    def mark_event(self, label: str):
+        """Stamp an event label (e.g. PUSH_START, LANDED_FLOOR, SYNC_TAP) into the active pressure mat CSV."""
+        if not self.enabled or not self.is_recording:
+            return
+        if self.bsh is not None and self.bsh.recorder.is_recording:
+            self.bsh.recorder.mark_event(label)
+        else:
+            self._send_plotter_cmd("MARK", event_label=label)
+
+    def poll_remote_event(self):
+        """Check if user pressed '1'/'f' (PUSH_START) or '2'/'l' (LANDED_FLOOR) inside oob_plotter GUI."""
+        if self.sock is None:
+            return None
+        try:
+            data, _ = self.sock.recvfrom(4096)
+            msg = json.loads(data.decode("utf-8"))
+            if msg.get("frame_path"):
+                self.is_recording = True
+                self.frame_path = msg["frame_path"]
+                if self.start_utc_s is None:
+                    self.start_utc_s = time.time()
+            return msg.get("event_key")
+        except (BlockingIOError, OSError, Exception):
+            return None
+
+    def stop_recording(self):
+        if not self.enabled:
+            return
+        if self.is_recording:
+            self._send_plotter_cmd("STOP")
+        if self.bsh is not None:
+            if self.bsh.recorder.is_recording:
+                self.bsh.recorder.stop()
+            self.bsh.stop_serial_event.set()
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Record raw 60GHz FMCW radar cubes + sync timestamps for bed fall detection."
+        description="Record raw 60GHz FMCW radar cubes + synchronized pressure mat & timestamps."
     )
     parser.add_argument(
         "-t", "--tag", type=str, default="trial",
         help="Trial name/tag (e.g. 'fall_left_01', 'static_bed_01', 'walk_by_01')"
     )
     parser.add_argument(
-        "-o", "--outdir", type=str, default="recordings",
-        help="Directory to save .npz and _meta.json files (default: recordings)"
+        "-o", "--outdir", type=str, default="radar_recordings",
+        help="Directory to save .npz and _meta.json files (default: radar_recordings)"
     )
     parser.add_argument(
         "-n", "--nframes", type=int, default=0,
@@ -93,6 +275,14 @@ def parse_args():
         help="Sensor mounting height above floor in meters (default: 2.5m)"
     )
     parser.add_argument(
+        "--start-pressure-on-init", action="store_true",
+        help="Start pressure mat recording immediately at radar startup (default: starts on 'p' PUSH_START or 'm')"
+    )
+    parser.add_argument(
+        "--no-pressure-sync", action="store_true",
+        help="Disable automatic pressure sensor mat start/stop synchronization"
+    )
+    parser.add_argument(
         "--notes", type=str, default="",
         help="Optional notes about this trial (e.g. 'dummy sitting left edge, pushed forward')"
     )
@@ -101,13 +291,19 @@ def parse_args():
 
 def main():
     args = parse_args()
-    os.makedirs(args.outdir, exist_ok=True)
+    outdir_path = Path(args.outdir)
+    if not outdir_path.is_absolute():
+        outdir_path = PROJECT_ROOT / outdir_path
+    os.makedirs(outdir_path, exist_ok=True)
 
     start_dt = datetime.datetime.now(datetime.timezone.utc)
     timestamp_str = start_dt.strftime("%Y%m%d_%H%M%S")
     base_name = f"{timestamp_str}_{args.tag}"
-    npz_path = os.path.join(args.outdir, f"{base_name}.npz")
-    json_path = os.path.join(args.outdir, f"{base_name}_meta.json")
+    npz_path = str(outdir_path / f"{base_name}.npz")
+    json_path = str(outdir_path / f"{base_name}_meta.json")
+
+    pressure_bridge = PressureMatSyncBridge(enabled=not args.no_pressure_sync)
+    pressure_bridge.start_direct_serial_if_needed()
 
     with DeviceFmcw() as device:
         sdk_version = get_version_full()
@@ -165,13 +361,14 @@ def main():
         print(f"Actual Max Range       : {actual_metrics.max_range_m:.2f} m (resolution: {actual_metrics.range_resolution_m * 100:.1f} cm)")
         print(f"Actual Max Speed       : +/-{actual_metrics.max_speed_m_s:.2f} m/s (resolution: {actual_metrics.speed_resolution_m_s:.3f} m/s)")
         print("-" * 68)
-        print("LIVE EVENT KEYS (press directly in terminal while recording):")
-        print("  [SPACE] or [s] : Mark SYNC_TAP (tap bed/dummy to sync with Linux pressure mat & IMU)")
-        print("  [p]            : Mark PUSH_START (dummy begins tipping/falling from bed edge)")
+        print("LIVE EVENT KEYS (press in terminal OR in oob_plotter GUI):")
+        print("  [p]            : Mark PUSH_START + automatically START Pressure Mat recording!")
+        print("  [m]            : Start Pressure Mat recording early (pre-push baseline)")
         print("  [l]            : Mark LANDED_FLOOR (dummy hits floor)")
+        print("  [SPACE] or [s] : Mark SYNC_TAP (tap bed/dummy to sync with pressure mat & IMU)")
         print("  [b]            : Mark ON_BED_STATIC")
         print("  [r]            : Mark RESET")
-        print("  [q] or Ctrl+C  : Stop recording and save files")
+        print("  [q] or Ctrl+C  : Stop BOTH Radar and Pressure Mat recording and save files")
         print("-" * 68)
 
         frames_list = []
@@ -184,22 +381,43 @@ def main():
         t0_perf = time.perf_counter()
         frame_idx = 0
 
+        if args.start_pressure_on_init:
+            if pressure_bridge.start_recording(0.0):
+                print(f">>> [PRESSURE MAT] Started recording -> {pressure_bridge.frame_path}")
+
+        poller = TerminalKeyPoller()
+
         try:
             while True:
                 if args.nframes > 0 and frame_idx >= args.nframes:
                     print(f"\nReached requested frame count ({args.nframes}).")
                     break
 
-                # Poll for instant keypress markers
-                key = poll_keypress()
+                # Poll for instant keypress markers (from terminal OR from oob_plotter GUI)
+                key = poller.poll() or pressure_bridge.poll_remote_event()
                 if key is not None:
                     if key == "q":
                         print("\n'q' pressed -> stopping recording...")
                         break
+                    elif key == "m":
+                        ev_perf = time.perf_counter() - t0_perf
+                        if pressure_bridge.start_recording(ev_perf):
+                            print(f"\n>>> [PRESSURE MAT] Started recording at t={ev_perf:7.3f}s -> {pressure_bridge.frame_path}")
                     elif key in KEY_LABELS:
                         ev_utc = time.time()
                         ev_perf = time.perf_counter() - t0_perf
                         label = KEY_LABELS[key]
+
+                        # Pressing 'p' (PUSH_START) simultaneously starts the pressure sensor mat recording!
+                        if key == "p" and not pressure_bridge.is_recording:
+                            if pressure_bridge.start_recording(ev_perf, event_label=label):
+                                print(
+                                    f"\n>>> [PRESSURE MAT] Auto-started with PUSH_START at t={ev_perf:7.3f}s "
+                                    f"-> {pressure_bridge.frame_path}"
+                                )
+                        else:
+                            pressure_bridge.mark_event(label)
+
                         ev_entry = {
                             "label": label,
                             "key": key,
@@ -229,9 +447,10 @@ def main():
 
                 if frame_idx % 10 == 0:
                     fps_est = (frame_idx + 1) / max(t_perf, 1e-6)
+                    p_tag = "REC" if pressure_bridge.is_recording else "idle"
                     sys.stdout.write(
                         f"\rRecording frame {frame_idx:<5} | elapsed: {t_perf:6.1f}s | "
-                        f"rate: {fps_est:4.1f} Hz | events: {len(events)}"
+                        f"rate: {fps_est:4.1f} Hz | events: {len(events)} | mat: {p_tag}"
                     )
                     sys.stdout.flush()
 
@@ -241,6 +460,8 @@ def main():
             print("\nStopped by user (Ctrl+C).")
 
         finally:
+            poller.restore()
+            pressure_bridge.stop_recording()
             total_frames = len(frames_list)
             if total_frames == 0:
                 print("No frames captured; nothing saved.")
@@ -312,6 +533,12 @@ def main():
                 },
                 "sequence_dump": seq_dict,
                 "events": events,
+                "pressure_recording": {
+                    "frame_csv": pressure_bridge.frame_path,
+                    "imu_csv": pressure_bridge.imu_path,
+                    "started_utc_s": pressure_bridge.start_utc_s,
+                    "started_radar_elapsed_s": pressure_bridge.start_elapsed_s,
+                } if pressure_bridge.frame_path else None,
             }
 
             with open(json_path, "w", encoding="utf-8") as f:
@@ -320,11 +547,13 @@ def main():
             print("=" * 68)
             print(f"Saved Radar Cube : {npz_path} ({os.path.getsize(npz_path) / (1024*1024):.2f} MB)")
             print(f"Saved Metadata   : {json_path}")
+            if pressure_bridge.frame_path:
+                print(f"Saved Press. Mat : {pressure_bridge.frame_path}")
+                print(f"Saved Press. IMU : {pressure_bridge.imu_path}")
             print(f"Cube Shape       : {frames_arr.shape} [frames, rx, chirps, samples]")
-            print(f"Effective Rate   : {mean_fps:.2f} Hz over {duration_s:.2f} s ({ len(events) } event markers)")
+            print(f"Effective Rate   : {mean_fps:.2f} Hz over {duration_s:.2f} s ({len(events)} event markers)")
             print("=" * 68)
 
 
 if __name__ == "__main__":
     main()
-

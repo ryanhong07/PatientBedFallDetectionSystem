@@ -26,19 +26,18 @@ from helpers.DopplerAlgo import DopplerAlgo
 from helpers.fft_spectrum import fft_spectrum
 
 
-def find_latest_npz(outdir="recordings"):
+def find_latest_npz(outdir="radar_recordings"):
     target_dir = Path(outdir)
-    if not target_dir.is_absolute() and not target_dir.exists():
-        candidate = PROJECT_ROOT / outdir
-        if candidate.exists():
-            target_dir = candidate
+    if not target_dir.is_absolute():
+        if (PROJECT_ROOT / outdir).exists():
+            target_dir = PROJECT_ROOT / outdir
     # Exclude synchronization output archives (*_synced.npz)
     files = sorted([
         f for f in glob.glob(os.path.join(str(target_dir), "*.npz"))
         if not f.endswith("_synced.npz")
     ])
     if not files:
-        raise FileNotFoundError(f"No raw trial .npz files found in '{outdir}' (or '{PROJECT_ROOT / outdir}').")
+        raise FileNotFoundError(f"No raw trial .npz files found in '{target_dir}'.")
     return files[-1]
 
 
@@ -47,7 +46,10 @@ def load_trial(npz_path):
     if "frames" not in data:
         archive_keys = list(data.keys())
         if npz_path.endswith("_synced.npz"):
-            raw_candidate = npz_path.replace("_synced.npz", ".npz")
+            stem = os.path.basename(npz_path).replace("_synced.npz", ".npz")
+            raw_candidate = str(PROJECT_ROOT / "radar_recordings" / stem)
+            if not os.path.exists(raw_candidate):
+                raw_candidate = npz_path.replace("_synced.npz", ".npz")
             if os.path.exists(raw_candidate):
                 raise KeyError(
                     f"'{npz_path}' is a synchronization output (keys: {archive_keys}), not a raw radar recording. "
@@ -72,7 +74,7 @@ def compute_trial_features(frames, meta, mti_alpha=0.6):
     Returns:
       - range_static_db: (n_samples, n_frames) static+dynamic range profile (no MTI)
       - range_mti_db:    (n_samples, n_frames) MTI-filtered moving-target range profile
-      - doppler_time_db: (2*n_chirps, n_frames) micro-Doppler spectrogram across fall zone
+      - doppler_time_db: (2*n_chirps, n_frames) micro-Doppler spectrogram across all ranges
       - rdm_list:        list of 2D Range-Doppler maps (antenna-averaged) in dB
     """
     n_frames, n_rx, n_chirps, n_samples = frames.shape
@@ -107,10 +109,9 @@ def compute_trial_features(frames, meta, mti_alpha=0.6):
         rdm_acc /= n_rx
 
         range_static_linear[:, f_idx] = spec_acc
-        # Sum over non-zero Doppler bins for MTI range profile
         range_mti_linear[:, f_idx] = np.mean(rdm_acc, axis=1)
-        # Sum over active range bins (skip first 4 bins of TX-RX leakage) for micro-Doppler
-        doppler_time_linear[:, f_idx] = np.max(rdm_acc[4:, :], axis=0)
+        # Max over range bins (skip first 2 bins = direct leakage) for micro-Doppler spectrogram
+        doppler_time_linear[:, f_idx] = np.max(rdm_acc[2:, :], axis=0)
         rdm_list.append(20.0 * np.log10(np.maximum(rdm_acc, 1e-12)))
 
     range_static_db = 20.0 * np.log10(np.maximum(range_static_linear, 1e-12))
@@ -146,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description="Analyze & replay recorded fall radar .npz file.")
     parser.add_argument(
         "file", nargs="?", default=None,
-        help="Path to .npz file (default: latest recording in recordings/)"
+        help="Path to .npz file (default: latest recording in radar_recordings/)"
     )
     parser.add_argument(
         "--play", action="store_true",
@@ -156,10 +157,13 @@ def main():
 
     if args.file:
         npz_path = args.file
-        if not os.path.exists(npz_path) and os.path.exists(os.path.join(PROJECT_ROOT, npz_path)):
-            npz_path = str(PROJECT_ROOT / npz_path)
+        if not os.path.exists(npz_path):
+            if os.path.exists(os.path.join(PROJECT_ROOT, npz_path)):
+                npz_path = str(PROJECT_ROOT / npz_path)
+            elif os.path.exists(os.path.join(PROJECT_ROOT, "radar_recordings", npz_path)):
+                npz_path = str(PROJECT_ROOT / "radar_recordings" / npz_path)
     else:
-        npz_path = find_latest_npz("recordings")
+        npz_path = find_latest_npz("radar_recordings")
     print(f"Loading recording: {npz_path}")
     data, meta = load_trial(npz_path)
 
@@ -214,7 +218,7 @@ def main():
     )
     axes[1].axhline(ceiling_h, color="deepskyblue", linestyle=":", linewidth=1.2)
     axes[1].set_ylabel("Distance from Ceiling (m)")
-    axes[1].set_title("2. MTI Moving-Target Range-Time (Static clutter removed)")
+    axes[1].set_title("2. MTI Moving-Target Range-Time (Static bed clutter removed)")
     draw_events(axes[1], events, 0.25)
     fig.colorbar(im1, ax=axes[1], label="dB")
 

@@ -3,6 +3,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Virtual environments
+.venv/
+venv/
+
 # IDE and Editor files
 .vscode/
 .idea/
@@ -15,4 +19,7 @@ radar_sdk/
 
 # Data recordings
 recordings/
+radar_recordings/
+mat_recordings/
 dummy_recording/
+synced_recordings/

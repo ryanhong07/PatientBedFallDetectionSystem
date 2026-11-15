@@ -231,15 +231,19 @@ def _parse_table_rows(headers, rows, time_col=0, time_scale=1.0, unit="g",
                      units=out_units, meta={"headers": headers})
 
 
-def load_excel(path, sheet_name=None, time_col=0, time_scale=1.0, unit="g",
-               channel_filter=None, accel_only=True):
+def convert_excel_to_csv(xls_path, csv_path=None):
     """
-    Read CrashSoft Excel (.xlsx or zip-based .xls) export without external dependencies.
+    Convert a CrashSoft zip-based .xls / .xlsx file into a standard .csv file.
+    Returns the path to the written .csv file.
     """
+    import csv
     import zipfile
     import xml.etree.ElementTree as ET
 
-    with zipfile.ZipFile(path, "r") as z:
+    if csv_path is None:
+        csv_path = os.path.splitext(xls_path)[0] + ".csv"
+
+    with zipfile.ZipFile(xls_path, "r") as z:
         shared_strings = []
         if "xl/sharedStrings.xml" in z.namelist():
             tree = ET.fromstring(z.read("xl/sharedStrings.xml"))
@@ -248,9 +252,8 @@ def load_excel(path, sheet_name=None, time_col=0, time_scale=1.0, unit="g",
                 shared_strings.append(t.text if t is not None else "")
 
         sheet_xml = "xl/worksheets/sheet1.xml"
-        headers = []
-        rows = []
-        with z.open(sheet_xml) as f:
+        with z.open(sheet_xml) as f, open(csv_path, "w", newline="", encoding="utf-8") as out_f:
+            writer = csv.writer(out_f)
             context = ET.iterparse(f, events=("end",))
             for event, elem in context:
                 if elem.tag.endswith("row"):
@@ -258,21 +261,26 @@ def load_excel(path, sheet_name=None, time_col=0, time_scale=1.0, unit="g",
                     for c in elem.findall("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c"):
                         v = c.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v")
                         val = v.text if v is not None else ""
-                        t = c.attrib.get("t")
-                        if t == "s" and val != "":
+                        if c.attrib.get("t") == "s" and val != "":
                             val = shared_strings[int(val)]
                         cols.append(val)
-                    if len(headers) < 4 and any(not x.replace(".", "", 1).replace("-", "").isdigit() for x in cols if x):
-                        headers.append(cols)
-                    else:
-                        try:
-                            rows.append([float(x) if x != "" else np.nan for x in cols])
-                        except ValueError:
-                            headers.append(cols)
+                    writer.writerow(cols)
                     elem.clear()
+    return csv_path
 
-    return _parse_table_rows(headers, rows, time_col=time_col, time_scale=time_scale,
-                             unit=unit, channel_filter=channel_filter, accel_only=accel_only)
+
+def load_excel(path, sheet_name=None, time_col=0, time_scale=1.0, unit="g",
+               channel_filter=None, accel_only=True):
+    """
+    Read CrashSoft Excel (.xlsx or zip-based .xls) export by converting to .csv if needed,
+    then loading the .csv file.
+    """
+    csv_path = os.path.splitext(path)[0] + ".csv"
+    if not os.path.exists(csv_path) or os.path.getmtime(csv_path) < os.path.getmtime(path):
+        print(f"[crashsoft_loader] Converting '{os.path.basename(path)}' -> '{os.path.basename(csv_path)}'...")
+        convert_excel_to_csv(path, csv_path)
+    return load_csv(csv_path, time_col=time_col, time_scale=time_scale,
+                    unit=unit, channel_filter=channel_filter, accel_only=accel_only)
 
 
 def load_csv(path, sep=None, decimal=None, time_col=0, time_scale=1.0, unit="g",
@@ -281,14 +289,23 @@ def load_csv(path, sep=None, decimal=None, time_col=0, time_scale=1.0, unit="g",
     Generic table export: header rows + numeric data rows.
     Handles single-row header or CrashSoft 4-row header (Names, ISO codes, types, units).
     """
+    # Peek first 50 lines to detect separator, decimal, and header rows rapidly
+    head_lines = []
     with open(path, "r", encoding="latin-1", errors="replace") as f:
-        lines = [l.rstrip("\r\n") for l in f]
+        for _ in range(50):
+            line = f.readline()
+            if not line:
+                break
+            head_lines.append(line.rstrip("\r\n"))
+
+    if not head_lines:
+        raise ValueError(f"Empty CSV file: '{path}'")
 
     if sep is None:
-        sample = "\n".join(lines[:200])
+        sample = "\n".join(head_lines)
         sep = max([";", "\t", ","], key=sample.count)
     if decimal is None:
-        decimal = "," if sep != "," and re.search(r"\d,\d", "\n".join(lines[-50:])) else "."
+        decimal = "," if sep != "," and re.search(r"\d,\d", "\n".join(head_lines[-20:])) else "."
 
     def to_num(tok):
         tok = tok.strip().strip('"')
@@ -297,7 +314,7 @@ def load_csv(path, sep=None, decimal=None, time_col=0, time_scale=1.0, unit="g",
         return float(tok)
 
     first = None
-    for i, l in enumerate(lines):
+    for i, l in enumerate(head_lines):
         toks = l.split(sep)
         if len(toks) < 2:
             continue
@@ -307,6 +324,38 @@ def load_csv(path, sep=None, decimal=None, time_col=0, time_scale=1.0, unit="g",
             break
         except ValueError:
             continue
+
+    if first is not None and decimal == ".":
+        ncol = len(head_lines[first].split(sep))
+        headers = []
+        for j in range(first):
+            toks = [t.strip().strip('"') for t in head_lines[j].split(sep)]
+            if len(toks) == ncol:
+                headers.append(toks)
+        try:
+            rows = np.loadtxt(path, delimiter=sep, skiprows=first, dtype=np.float64)
+            if rows.ndim == 1:
+                rows = rows.reshape(1, -1)
+            return _parse_table_rows(headers, rows, time_col=time_col, time_scale=time_scale,
+                                     unit=unit, channel_filter=channel_filter, accel_only=accel_only)
+        except Exception:
+            pass
+
+    # Fallback line-by-line parser for custom decimals or irregular rows
+    with open(path, "r", encoding="latin-1", errors="replace") as f:
+        lines = [l.rstrip("\r\n") for l in f]
+
+    if first is None:
+        for i, l in enumerate(lines):
+            toks = l.split(sep)
+            if len(toks) < 2:
+                continue
+            try:
+                [to_num(t) for t in toks if t.strip() != ""]
+                first = i
+                break
+            except ValueError:
+                continue
     if first is None:
         raise ValueError(f"No numeric data rows found in '{path}'")
 
@@ -332,7 +381,7 @@ def load_csv(path, sep=None, decimal=None, time_col=0, time_scale=1.0, unit="g",
 
 
 def load_crashsoft(path, **kwargs):
-    """Auto-detect: directory / .mme -> ISO-MME, .xls/.xlsx -> Excel, otherwise CSV."""
+    """Auto-detect: directory / .mme -> ISO-MME, .xls/.xlsx -> converts to .csv, otherwise CSV."""
     import zipfile
     if os.path.isdir(path) or path.lower().endswith((".mme", ".chn")):
         return load_iso_mme(path, **{k: v for k, v in kwargs.items()
