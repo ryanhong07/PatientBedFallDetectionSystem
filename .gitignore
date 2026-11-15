@@ -18,8 +18,3 @@ venv/
 radar_sdk/
 
 # Data recordings
-recordings/
-radar_recordings/
-mat_recordings/
-dummy_recording/
-synced_recordings/

@@ -1,0 +1,56 @@
+{
+  "radar_npz": "20261113_154906_trial.npz",
+  "dummy_source": "dummyradarmattress_robotpush.csv",
+  "method": "push_start_anchor",
+  "coarse_offset_s": 2.5234,
+  "dummy_floor_impact_s": 3.469,
+  "dummy_floor_impact_radar_s": 5.9924,
+  "dummy_peak_g": 179.27,
+  "xcorr_peak": 0.0187,
+  "offset_s": 2.5234,
+  "crashsoft_T0_in_radar_time_s": 2.5234,
+  "note": "t_radar = t_dummy + offset_s; radar frame resolution ~50 ms",
+  "pressure_sync": {
+    "pressure_csv": "bed_recording_2026-11-13_16-49-09.csv",
+    "imu_csv": "bed_recording_2026-11-13_16-49-09_imu.csv",
+    "method": "co_triggered_push_start",
+    "pressure_offset_s": 2.5234,
+    "pressure_to_dummy_offset_s": 0.0,
+    "direct_radar_pressure_offset_s": 6.7133,
+    "implied_radar_pressure_offset_s": 0.4884,
+    "triangle_closure_error_s": 6.2249,
+    "xcorr_pressure_dummy": -0.4825,
+    "xcorr_radar_pressure": 0.2131,
+    "events_pressure_time": {
+      "has_fall_unloading": true,
+      "initial_load_counts": 198.39,
+      "final_load_counts": 34.92,
+      "unloading_onset_s": 0.861,
+      "peak_unloading_s": 2.338,
+      "peak_unloading_rate_counts_per_s": 298.39,
+      "half_unloaded_s": 1.353,
+      "bed_exit_complete_s": 7.013,
+      "unloading_duration_s": 6.152,
+      "marked_events": [
+        {
+          "frame_idx": 0,
+          "label": "PUSH_START",
+          "elapsed_s": 0.0
+        },
+        {
+          "frame_idx": 30,
+          "label": "LANDED_FLOOR",
+          "elapsed_s": 3.691
+        }
+      ]
+    },
+    "events_radar_time": {
+      "unloading_onset_radar_s": 3.384,
+      "peak_unloading_radar_s": 4.861,
+      "peak_unloading_rate_counts_per_radar_s": 300.913,
+      "half_unloaded_radar_s": 3.876,
+      "bed_exit_complete_radar_s": 9.536
+    },
+    "note": "t_radar = t_pressure + pressure_offset_s"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "radar_npz": "20261110_173806_trial.npz",
+  "dummy_source": "20261110_1.xls",
+  "method": "xcorr",
+  "coarse_offset_s": 11.040337,
+  "radar_tap_s": null,
+  "dummy_tap_s": 0.3699,
+  "xcorr_peak": 0.9446,
+  "offset_s": 10.98,
+  "crashsoft_T0_in_radar_time_s": 10.98,
+  "note": "t_radar = t_dummy + offset_s; radar frame resolution ~50 ms",
+  "pressure_sync": {
+    "pressure_csv": "bed_recording_2026-11-12_18-36-01.csv",
+    "imu_csv": "bed_recording_2026-11-12_18-36-01_imu.csv",
+    "method": "joint_xcorr_triangle",
+    "pressure_offset_s": 5.0772,
+    "pressure_to_dummy_offset_s": 5.975,
+    "direct_radar_pressure_offset_s": 5.1493,
+    "implied_radar_pressure_offset_s": 5.005,
+    "triangle_closure_error_s": 0.1443,
+    "xcorr_pressure_dummy": 0.9836,
+    "xcorr_radar_pressure": 0.8667,
+    "events_pressure_time": {
+      "has_fall_unloading": true,
+      "initial_load_counts": 351.95,
+      "final_load_counts": 4.62,
+      "unloading_onset_s": 6.422,
+      "peak_unloading_s": 6.636,
+      "peak_unloading_rate_counts_per_s": 1120.79,
+      "half_unloaded_s": 6.743,
+      "bed_exit_complete_s": 7.064,
+      "unloading_duration_s": 0.642
+    },
+    "events_radar_time": {
+      "unloading_onset_radar_s": 11.499,
+      "peak_unloading_radar_s": 11.713,
+      "peak_unloading_rate_counts_per_radar_s": 1125.867,
+      "half_unloaded_radar_s": 11.82,
+      "bed_exit_complete_radar_s": 12.141
+    },
+    "note": "t_radar = t_pressure + pressure_offset_s"
+  }
+}
