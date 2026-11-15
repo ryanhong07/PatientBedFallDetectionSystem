@@ -17,11 +17,11 @@ During a bed-fall experiment, three independent data acquisition systems record 
 | **3. Pressure Mat + Bed IMUs** | BedGuard 20-Pixel Mat + 2× LSM6DS3TR-C Bed IMUs | **~10 Hz** (Mat)<br>**12.5 Hz** (IMUs) | **`t_pressure`**: Starts when the BedGuard recorder opens the CSV stream. |
 
 ### The Goal
-We use the **Radar timeline (`t_radar`)** as the master reference clock and determine two time offsets (`offset_s` and `pressure_offset_s`) so every sample from every sensor maps to the exact same physical instant:
+We use the **Radar timeline (`t_radar`)** as the master reference clock and determine two time offsets ($\Delta t_{\text{dummy}}$ = `offset_s` and $\Delta t_{\text{pressure}}$ = `pressure_offset_s`) so every sample from every sensor maps to the exact same physical instant:
 
-$$t_{\text{radar}} = t_{\text{dummy}} + \text{offset\_s}$$
+$$t_{\text{radar}} = t_{\text{dummy}} + \Delta t_{\text{dummy}}$$
 
-$$t_{\text{radar}} = t_{\text{pressure}} + \text{pressure\_offset\_s}$$
+$$t_{\text{radar}} = t_{\text{pressure}} + \Delta t_{\text{pressure}}$$
 
 ---
 
@@ -66,10 +66,10 @@ The script selects the most accurate method available for the trial:
 
 * **Method 1 — Direct `PUSH_START` Anchoring (`method: "push_start_anchor"`)**:
   Used for full robot-push fall trials where the operator pressed `p` (`PUSH_START`) at the start of the push and the dummy exhibits a high-g floor impact ($>20\,g$ after $>1.5\text{ s}$).
-  * Because CrashSoft $T_0 = 0\text{ s}$ is triggered at the start of the push, `offset_s` is anchored directly to `PUSH_START`.
-  * The floor impact at $t_{\text{dummy\_impact}}$ then maps to $t_{\text{radar}} = \text{offset\_s} + t_{\text{dummy\_impact}}$, which is verified against the `LANDED_FLOOR` marker and the radar micro-Doppler cessation.
+  * Because CrashSoft $T_0 = 0\text{ s}$ is triggered at the start of the push, `offset_s` ($\Delta t_{\text{dummy}}$) is anchored directly to `PUSH_START`.
+  * The floor impact at $t_{\text{impact}}$ then maps to $t_{\text{radar}} = \Delta t_{\text{dummy}} + t_{\text{impact}}$, which is verified against the `LANDED_FLOOR` marker and the radar micro-Doppler cessation.
 * **Method 2 — Coarse Event Marker + Fine Cross-Correlation (`method: "xcorr"`)**:
-  * **Coarse Alignment**: If a `SYNC_TAP` event was recorded on the radar, the script detects the first sharp accelerometer spike ($>8\,\sigma_{\text{MAD}}$ above rest) in the dummy data and computes a coarse offset: $\text{coarse} = t_{\text{radar\_tap}} - t_{\text{dummy\_tap}}$.
+  * **Coarse Alignment**: If a `SYNC_TAP` event was recorded on the radar, the script detects the first sharp accelerometer spike ($>8\,\sigma_{\text{MAD}}$ above rest) in the dummy data and computes a coarse offset: $\Delta t_{\text{coarse}} = t_{\text{tap,radar}} - t_{\text{tap,dummy}}$.
   * **Fine Search**: Searches a $\pm 1.0\text{ s}$ window around the coarse offset in $2\text{ ms}$ steps to find the lag that maximizes Pearson correlation $r$ between `zscore_log(radar_E)` and `zscore_log(d_act)`.
   * **Unmarked Fallback**: If no key events exist, performs a full-range cross-correlation search across the entire radar recording duration.
 
@@ -82,8 +82,8 @@ The script selects the most accurate method available for the trial:
   For legacy recordings started manually without co-trigger metadata, the script computes two independent cross-correlations:
   1. **Direct Radar $\leftrightarrow$ Pressure** cross-correlation (`offset_pr_direct`)
   2. **Dummy $\leftrightarrow$ Pressure** cross-correlation (`offset_pd`), which implies a radar-to-pressure offset of:
-     $$\text{offset}_{\text{pr, implied}} = \text{offset\_s} - \text{offset}_{\text{pd}}$$
-  * We check the **triangle closure error**: $|\text{offset}_{\text{pr, direct}} - \text{offset}_{\text{pr, implied}}|$. If the two paths agree within $0.25\text{ s}$ and Dummy $\leftrightarrow$ Pressure correlation is strong ($r \ge 0.85$), both estimates are averaged for maximum robustness.
+     $$\Delta t_{\text{pr, implied}} = \Delta t_{\text{dummy}} - \Delta t_{\text{pd}}$$
+  * We check the **triangle closure error**: $|\Delta t_{\text{pr, direct}} - \Delta t_{\text{pr, implied}}|$. If the two paths agree within $0.25\text{ s}$ and Dummy $\leftrightarrow$ Pressure correlation is strong ($r \ge 0.85$), both estimates are averaged for maximum robustness.
 
 ---
 
