@@ -8,7 +8,45 @@ Standardized multi-modal patient bed-fall testbench (joint project between **TUM
 
 ---
 
-## 📂 Directory Structure & Where Recordings Are Stored
+## ⚙️ 1. Environment Setup (First-Time Installation)
+
+Clone the repository and create a local Python virtual environment (`.venv`) from the project root:
+
+### Linux / macOS
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+### Windows (PowerShell)
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+### Installing the Infineon Radar SDK (Required Only for Live Radar Recording)
+All offline replay and synchronization scripts (`replay_fall_radar.py`, `replay_pressure_sensor.py`, `sync_dummy_radar.py`) work immediately after `pip install -r requirements.txt`.
+
+To record live data from the **BGT60TR13C** radar sensor (`record_fall_radar.py`), install the Infineon `ifxradarsdk` wheel matching your operating system:
+
+```bash
+# Linux (x86_64)
+pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-linux_x86_64.whl
+
+# Windows (64-bit)
+pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-win_amd64.whl
+
+# macOS (Universal2)
+pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-macosx_10_14_universal2.whl
+```
+
+---
+
+## 📂 2. Directory Structure & Where Recordings Are Stored
 
 ```plaintext
 PatientBedFallDetectionSystem/
@@ -19,10 +57,11 @@ PatientBedFallDetectionSystem/
 ├── Image/                 # Latest synchronization summary plots (*.png)
 ├── scripts/               # Recording, replay, and multi-sensor synchronization scripts
 ├── helpers/               # Signal processing (Range/Doppler FFT, MTI) and data loaders
-└── PressureSensor/        # BedGuard live GUI plotter (oob_plotter.py)
+├── PressureSensor/        # BedGuard live GUI plotter (oob_plotter.py)
+└── requirements.txt       # Python dependencies
 ```
 
-### Data Formats by Folder
+### Data Formats by Folder (Raw vs. Processed)
 
 | Folder | Files Stored | Raw vs. Processed? |
 | :--- | :--- | :--- |
@@ -33,24 +72,26 @@ PatientBedFallDetectionSystem/
 
 ---
 
-## 🚀 How to Run Recordings
+## 🚀 3. How to Run Live Recordings
 
-### 1. Start the Pressure Mat Live GUI (Optional but Recommended)
-Open a terminal and launch the BedGuard live visualizer so you can monitor all 20 pressure pixels and bed IMUs in real time:
+Make sure your virtual environment is activated (`source .venv/bin/activate`) before running the commands below.
+
+### Step A: Start the Pressure Mat Live GUI (Optional but Recommended)
+Open a terminal and launch the BedGuard live visualizer to monitor all 20 pressure pixels and bed IMUs in real time:
 
 ```bash
-./PressureSensor/PlottingScriptTUM/start_plotter.sh
+python PressureSensor/PlottingScriptTUM/src/oob_plotter.py
 ```
-*(Or run `.venv/bin/python PressureSensor/PlottingScriptTUM/src/oob_plotter.py`)*
+*(Or run `./PressureSensor/PlottingScriptTUM/start_plotter.sh`)*
 
 * When `record_fall_radar.py` is running simultaneously, it communicates with `oob_plotter.py` over local UDP (`127.0.0.1:50555`) to automatically start, stamp events, and stop the pressure mat recording in `mat_recordings/`.
 * If `oob_plotter.py` is **not** open, `record_fall_radar.py` will automatically connect to the BedGuard USB serial port directly in the background.
 
-### 2. Record Synchronized Radar + Pressure Mat Trial
-In a terminal from the project root, run:
+### Step B: Record Synchronized Radar + Pressure Mat Trial
+In a second terminal from the project root, run:
 
 ```bash
-.venv/bin/python scripts/record_fall_radar.py -t fall_left_01 --notes "Dummy sitting left edge, UR10 push"
+python scripts/record_fall_radar.py -t fall_left_01 --notes "Dummy sitting left edge, UR10 push"
 ```
 
 #### Live Keyboard Controls (work in either the terminal or the `oob_plotter` window):
@@ -63,39 +104,39 @@ In a terminal from the project root, run:
 
 ---
 
-## 📊 How to Replay & Synchronize Recordings
+## 📊 4. How to Replay & Synchronize Recordings
 
-### 1. Replay Radar Recording (Range-Time, MTI & Micro-Doppler)
-Computes the Range FFT, MTI moving-target profile, and Micro-Doppler velocity spectrogram from the raw radar `.npz` cube:
+### A. Replay Radar Recording (Range-Time, MTI & Micro-Doppler)
+Computes the Range FFT, MTI moving-target profile, and Micro-Doppler velocity spectrogram from the raw radar `.npz` cube in `radar_recordings/`:
 
 ```bash
 # Replay the latest recording in radar_recordings/
-.venv/bin/python scripts/replay_fall_radar.py
+python scripts/replay_fall_radar.py
 
 # Replay a specific file + play 2D Range-Doppler video frame-by-frame
-.venv/bin/python scripts/replay_fall_radar.py radar_recordings/20261113_154906_trial.npz --play
+python scripts/replay_fall_radar.py radar_recordings/20261113_154906_trial.npz --play
 ```
 
-### 2. Replay Pressure Mat & Bed IMU Recording (Interactive 4×5 Heatmap)
+### B. Replay Pressure Mat & Bed IMU Recording (Interactive 4×5 Heatmap)
 Opens an interactive GUI with a 4×5 spatial bed heatmap, Center of Pressure (CoP) trajectory, total load & unloading rate ($-dP/dt$), and bed frame IMU vibrations:
 
 ```bash
 # Replay the latest recording in mat_recordings/
-.venv/bin/python scripts/replay_pressure_sensor.py
+python scripts/replay_pressure_sensor.py
 
 # Replay a specific pressure mat CSV
-.venv/bin/python scripts/replay_pressure_sensor.py -i mat_recordings/bed_recording_2026-11-13_16-49-09.csv
+python scripts/replay_pressure_sensor.py -i mat_recordings/bed_recording_2026-11-13_16-49-09.csv
 ```
 
-### 3. Synchronize All Sensors (Radar + Dummy + Pressure Mat)
+### C. Synchronize All Sensors (Radar + Dummy + Pressure Mat)
 Aligns the ceiling radar (`radar_recordings/`), CrashSoft dummy accelerometers (`dummy_recording/`), and pressure mat (`mat_recordings/`) onto a single unified timeline and saves outputs to `synced_recordings/`:
 
 ```bash
 # Auto-selects the latest trial from radar_recordings/, dummy_recording/, and mat_recordings/
-.venv/bin/python scripts/sync_dummy_radar.py
+python scripts/sync_dummy_radar.py
 
 # Or specify files explicitly:
-.venv/bin/python scripts/sync_dummy_radar.py \
+python scripts/sync_dummy_radar.py \
   --radar radar_recordings/20261113_154906_trial.npz \
   --dummy dummy_recording/dummyradarmattress_robotpush.csv \
   --pressure mat_recordings/bed_recording_2026-11-13_16-49-09.csv
