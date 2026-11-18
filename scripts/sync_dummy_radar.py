@@ -155,6 +155,52 @@ def xcorr_pressure_dummy(t_p, p_act, t_d, d_act, lag_min=0.0, lag_max=None, step
     return float(lags[best]), float(scores[best]), lags, scores
 
 
+def estimate_human_reaction_delay(pressure, dummy, t_dummy_impact, p_push_time_s=0.0, max_delay_s=0.50):
+    """
+    Estimate the operator's visual reaction delay (delay_s in [0, max_delay_s])
+    between the physical back contact trigger on the dummy (t_dummy = 0) and the
+    operator pressing `p` (PUSH_START, located at `p_push_time_s` in pressure time).
+
+    Uses On-Bed Cross-Correlation between the dummy's pre-impact motion activity
+    and the pressure mat's unloading + IMU activity:
+        t_pressure - p_push_time_s = t_dummy - delay_s
+    """
+    t_bed_max = min(float(dummy.time_s[-1]), max(1.0, t_dummy_impact - 0.45))
+    t_d_bed, d_bed = dummy_activity(dummy, window_s=0.10)
+    mask_bed = (t_d_bed >= 0.0) & (t_d_bed <= t_bed_max)
+    if np.sum(mask_bed) < 20 or len(pressure.time_s) < 5:
+        return 0.0, 0.0
+
+    t_b = t_d_bed[mask_bed]
+    d_b = d_bed[mask_bed]
+    if np.std(d_b) < 1e-12:
+        return 0.0, 0.0
+
+    delays = np.arange(0.0, max_delay_s + 0.002, 0.002)
+    best_delay = 0.0
+    best_r = -np.inf
+    tp = pressure.time_s
+    pa = pressure.activity
+
+    for delay in delays:
+        tq = p_push_time_s + t_b - delay
+        valid = (tq >= tp[0]) & (tq <= tp[-1])
+        if np.sum(valid) < 10:
+            continue
+        p_interp = np.interp(tq[valid], tp, pa)
+        d_sub = d_b[valid]
+        if np.std(p_interp) < 1e-9 or np.std(d_sub) < 1e-9:
+            continue
+        r = float(np.corrcoef(d_sub, p_interp)[0, 1])
+        if not np.isnan(r) and r > best_r:
+            best_r = r
+            best_delay = float(delay)
+
+    if best_r == -np.inf:
+        return 0.0, 0.0
+    return best_delay, best_r
+
+
 # ---------------------------------------------------------------------------
 # Resampling dummy & pressure data onto radar frames (for labelling / ML features)
 # ---------------------------------------------------------------------------
@@ -241,6 +287,12 @@ def main():
     p.add_argument("--rmin", type=float, default=0.3, help="radar: min range for motion energy [m]")
     p.add_argument("--rmax", type=float, default=None, help="radar: max range for motion energy [m]")
     p.add_argument("-o", "--outdir", default="synced_recordings", help="directory to save *_synced.npz, *_sync.json, and *_sync.png (default: synced_recordings/)")
+    p.add_argument(
+        "--time-ref",
+        choices=["dummy", "radar"],
+        default="dummy",
+        help="Reference clock for plots: 'dummy' (T0=0s at back contact trigger) or 'radar' (0s at radar start)",
+    )
     p.add_argument("--no-plot", action="store_true", help="skip generating plots")
     p.add_argument("--no-show", action="store_true", help="save plot to file without opening interactive window")
     args = p.parse_args()
@@ -371,30 +423,41 @@ def main():
         "dummy_source": os.path.basename(dummy_path),
     }
     lags = scores = None
+    human_delay_s = 0.0
+    onbed_r = None
 
     if args.offset is not None:
         offset = args.offset
         result.update(method="manual")
     elif push_start is not None and has_long_push_to_impact:
-        # Simplified Direct Push-Start Anchoring for full robot-push trials:
-        # CrashSoft T0=0s is the push start (`PUSH_START` in radar), and floor impact is at t_dummy_impact.
+        # Anchor CrashSoft T0=0s (physical back contact trigger) relative to PUSH_START,
+        # correcting for the operator's visual reaction delay via on-bed cross-correlation.
         coarse = float(push_start)
-        lo, hi = coarse - 0.25, coarse + 0.25
-        if landed_floor is not None:
-            # Ensure floor impact does not land after the human LANDED_FLOOR keypress
-            hi = min(hi, float(landed_floor) - t_dummy_impact + 0.05)
+        p_push_in_mat_s = max(0.0, coarse - float(co_trig_p_start)) if co_trig_p_start is not None else 0.0
+        if pressure is not None:
+            human_delay_s, onbed_r = estimate_human_reaction_delay(
+                pressure, dummy, t_dummy_impact, p_push_time_s=p_push_in_mat_s
+            )
+        offset = coarse - human_delay_s
         _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, 0.0, float(t_r[-1]))
-        offset = coarse
         score = float(np.interp(offset, lags, np.nan_to_num(scores, nan=0.0)))
-        print(
-            f"Direct (Radar<->Dummy): anchored CrashSoft T0=0s to PUSH_START={push_start:.3f}s "
-            f"(floor impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s -> t_radar={offset + t_dummy_impact:.3f}s, "
-            f"LANDED_FLOOR key={landed_floor:.3f}s)" if landed_floor is not None else
-            f"Direct (Radar<->Dummy): anchored CrashSoft T0=0s to PUSH_START={push_start:.3f}s"
-        )
+        if pressure is not None:
+            print(
+                f"Sync   (Radar<->Dummy): PUSH_START={coarse:.3f}s, human reaction delay={human_delay_s:.3f}s "
+                f"(on-bed r={onbed_r:.3f}) -> T0={offset:.3f}s in radar time "
+                f"(impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s)"
+            )
+        else:
+            print(
+                f"Direct (Radar<->Dummy): anchored CrashSoft T0=0s to PUSH_START={push_start:.3f}s "
+                f"(floor impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s -> t_radar={offset + t_dummy_impact:.3f}s)"
+            )
         result.update(
-            method="push_start_anchor",
+            method="push_start_onbed_xcorr" if pressure is not None else "push_start_anchor",
             coarse_offset_s=round(coarse, 4),
+            push_start_radar_s=round(coarse, 4),
+            human_reaction_delay_s=round(human_delay_s, 4),
+            onbed_xcorr_r=round(onbed_r, 4) if onbed_r is not None else None,
             dummy_floor_impact_s=round(t_dummy_impact, 4),
             dummy_floor_impact_radar_s=round(offset + t_dummy_impact, 4),
             dummy_peak_g=round(peak_dummy_g, 2),
@@ -486,9 +549,11 @@ def main():
         )
 
         p_events_radar = {}
+        p_events_dummy = {}
         for k, v in pressure.events.items():
             if k.endswith("_s") and k != "unloading_duration_s" and isinstance(v, (int, float)):
                 p_events_radar[k.replace("_s", "_radar_s")] = round(float(v + pressure_offset), 3)
+                p_events_dummy[k.replace("_s", "_dummy_s")] = round(float(v + pressure_offset - offset), 3)
 
         result["pressure_sync"] = {
             "pressure_csv": pressure.meta["frame_csv"],
@@ -503,7 +568,8 @@ def main():
             "xcorr_radar_pressure": round(max(r_at_chosen, score_pr_direct), 4),
             "events_pressure_time": pressure.events,
             "events_radar_time": p_events_radar,
-            "note": "t_radar = t_pressure + pressure_offset_s",
+            "events_dummy_time": p_events_dummy,
+            "note": "t_radar = t_pressure + pressure_offset_s; t_dummy = t_radar - offset_s",
         }
 
     # --- Build synced dataset ---
@@ -514,8 +580,11 @@ def main():
     triax_arr = np.vstack([triax[k] for k in triax_names])
 
     save_dict = dict(
+        reference_clock=np.array("dummy_T0"),
+        human_reaction_delay_s=float(human_delay_s),
         offset_s=offset,
         radar_time_s=t_r,
+        radar_time_dummy_s=(t_r - offset).astype(np.float64),
         radar_motion_energy=radar_E,
         dummy_time_radar_s=dummy.time_s + offset,
         dummy_data_g=dummy.data_g.astype(np.float32),
@@ -532,6 +601,7 @@ def main():
         save_dict.update(
             pressure_offset_s=pressure_offset,
             pressure_time_radar_s=pressure.time_s + pressure_offset,
+            pressure_time_dummy_s=(pressure.time_s + pressure_offset - offset).astype(np.float64),
             pressure_raw=pressure.raw.astype(np.float32),
             pressure_calibrated=pressure.calibrated.astype(np.float32),
             pressure_active_load=pressure.active_load.astype(np.float32),
@@ -574,28 +644,27 @@ def main():
     has_p = pressure is not None and pressure_offset is not None
     show_xcorr_panel = (lags is not None) and (result.get("method") == "xcorr")
     n_rows = (4 if has_p else 2) + (1 if show_xcorr_panel else 0)
-    fig, ax = plt.subplots(n_rows, 1, figsize=(13, 2.75 * n_rows), sharex=True)
-    x_min, x_max = 0.0, float(t_r[-1])
+    use_dummy_ref = (args.time_ref == "dummy")
+    t_shift = -offset if use_dummy_ref else 0.0
+    fig, ax = plt.subplots(
+        n_rows, 1, figsize=(13, 2.75 * n_rows),
+        sharex=(not show_xcorr_panel or not use_dummy_ref)
+    )
+    x_min, x_max = float(t_r[0] + t_shift), float(t_r[-1] + t_shift)
 
     # Panel 0: Aligned Normalized Activity Signals
-    ax[0].plot(t_r, zscore_log(radar_E), lw=1.5, color="#1f77b4", label="Radar MTI motion energy")
-    ax[0].plot(t_d_act + offset, zscore_log(d_act_tipping), lw=1.4, color="#ff7f0e", alpha=0.85, label="Dummy tipping/fall activity")
+    ax[0].plot(t_r + t_shift, zscore_log(radar_E), lw=1.5, color="#1f77b4", label="Radar MTI motion energy")
+    ax[0].plot(t_d_act + offset + t_shift, zscore_log(d_act_tipping), lw=1.4, color="#ff7f0e", alpha=0.85, label="Dummy tipping/fall activity")
     if has_p:
         ax[0].plot(
-            pressure.time_s + pressure_offset,
+            pressure.time_s + pressure_offset + t_shift,
             zscore_log(pressure.activity),
             lw=1.5,
             color="#2ca02c",
             alpha=0.85,
-            label="Pressure mat unloading + Bed IMU activity",
+            label="Pressure mat unloading + Mat IMU activity",
         )
-        p_m_str = result["pressure_sync"]["method"]
-        ax[0].set_title(
-            f"1. Synchronized Multi-Sensor Timeline | Dummy T0 = {offset:.3f}s ({result.get('method')}) | "
-            f"Pressure Start = {pressure_offset:.3f}s ({p_m_str})"
-        )
-    else:
-        ax[0].set_title(f"1. Aligned Signals | offset = {offset:.3f} s")
+    ax[0].set_title("1. Synchronized Multi-Sensor Timeline")
     ax[0].set_ylabel("Normalized\nActivity [z]")
     ax[0].set_xlim(x_min, x_max)
     ax[0].legend(loc="upper left", fontsize=8, ncol=3)
@@ -603,17 +672,17 @@ def main():
 
     row_idx = 1
     if has_p:
-        tp_rad = pressure.time_s + pressure_offset
+        tp_plot = pressure.time_s + pressure_offset + t_shift
         # Panel 1: Pressure Mat Total Load & Top Active Sensors
         ax_p = ax[row_idx]
-        ax_p.plot(tp_rad, pressure.total_load, color="black", lw=2.0, label="Total Active Load (sum of 20 pixels)")
+        ax_p.plot(tp_plot, pressure.total_load, color="black", lw=2.0, label="Total Active Load (sum of 20 pixels)")
         top_sensors = np.argsort(pressure.active_load.max(axis=0))[::-1][:5]
         for s_idx in top_sensors:
             if pressure.active_load[:, s_idx].max() > 8.0:
-                ax_p.plot(tp_rad, pressure.active_load[:, s_idx], lw=1.0, alpha=0.8, label=f"S{s_idx} (Zone {s_idx//5}, Col {s_idx%5})")
+                ax_p.plot(tp_plot, pressure.active_load[:, s_idx], lw=1.0, alpha=0.8, label=f"S{s_idx} (Zone {s_idx//5}, Col {s_idx%5})")
         ax_p_r = ax_p.twinx()
-        ax_p_r.fill_between(tp_rad, 0, pressure.unloading_rate, color="crimson", alpha=0.18, label="Unloading rate (-dP/dt)")
-        ax_p_r.plot(tp_rad, pressure.unloading_rate, color="crimson", lw=1.0, ls=":", alpha=0.7)
+        ax_p_r.fill_between(tp_plot, 0, pressure.unloading_rate, color="crimson", alpha=0.18, label="Unloading rate (-dP/dt)")
+        ax_p_r.plot(tp_plot, pressure.unloading_rate, color="crimson", lw=1.0, ls=":", alpha=0.7)
         ax_p_r.set_ylabel("-dP/dt [counts/s]", color="crimson", fontsize=8)
         ax_p_r.tick_params(axis="y", labelcolor="crimson", labelsize=8)
 
@@ -624,16 +693,18 @@ def main():
             ("bed_exit_complete_radar_s", "Bed Exit (0 Load)", "purple"),
         ]:
             if k_ev in ev_pr:
-                ax_p.axvline(ev_pr[k_ev], color=col_ev, ls="-.", lw=1.2, alpha=0.85)
-                ax_p.text(ev_pr[k_ev], ax_p.get_ylim()[1] * 0.92, f" {lbl_ev}", color=col_ev, rotation=90, va="top", fontsize=7, fontweight="bold")
+                ev_x = ev_pr[k_ev] + t_shift
+                ax_p.axvline(ev_x, color=col_ev, ls="-.", lw=1.2, alpha=0.85)
+                ax_p.text(ev_x, ax_p.get_ylim()[1] * 0.92, f" {lbl_ev}", color=col_ev, rotation=90, va="top", fontsize=7, fontweight="bold")
 
         ax_p.set_ylabel("Pressure Load\n[counts]")
+        ax_p.set_xlim(x_min, x_max)
         ax_p.set_title("2. BedGuard 20-Pixel Pressure Mat — Load Drop & Unloading Rate During Fall")
         ax_p.legend(loc="upper left", fontsize=7, ncol=3)
         ax_p.grid(True, alpha=0.25)
         row_idx += 1
 
-        # Panel 2: Dual Bed IMUs (IMU 1 & IMU 2)
+        # Panel 2: Dual Under-Mattress IMUs (IMU 1 & IMU 2)
         ax_imu = ax[row_idx]
         for imu_id, t_i, acc_i, gyr_i, c_i in [
             (1, pressure.imu1_time_s, pressure.imu1_accel, pressure.imu1_gyro, "#1f77b4"),
@@ -643,10 +714,11 @@ def main():
                 n_rest = max(5, min(25, len(acc_i) // 3))
                 acc_dev = np.linalg.norm(acc_i - np.median(acc_i[:n_rest], axis=0), axis=1)
                 gyr_dev = np.linalg.norm(gyr_i - np.median(gyr_i[:n_rest], axis=0), axis=1)
-                ax_imu.plot(t_i + pressure_offset, acc_dev, lw=1.3, color=c_i, label=f"Bed IMU {imu_id} |a - a_rest| [m/s²]")
-                ax_imu.plot(t_i + pressure_offset, gyr_dev * 10.0, lw=1.0, ls="--", color=c_i, alpha=0.75, label=f"Bed IMU {imu_id} |ω| × 10 [rad/s]")
-        ax_imu.set_ylabel("Bed IMU\n[m/s² | 10×rad/s]")
-        ax_imu.set_title("3. Bed Frame IMUs (12.5 Hz) — Frame Recoil & Angular Motion During Push/Tip-Over")
+                ax_imu.plot(t_i + pressure_offset + t_shift, acc_dev, lw=1.3, color=c_i, label=f"Mat IMU {imu_id} |a - a_rest| [m/s²]")
+                ax_imu.plot(t_i + pressure_offset + t_shift, gyr_dev * 10.0, lw=1.0, ls="--", color=c_i, alpha=0.75, label=f"Mat IMU {imu_id} |ω| × 10 [rad/s]")
+        ax_imu.set_xlim(x_min, x_max)
+        ax_imu.set_ylabel("Mat IMU\n[m/s² | 10×rad/s]")
+        ax_imu.set_title("3. Under-Mattress IMUs (12.5 Hz) — Mattress Decompression & Tilt During Push/Tip-Over")
         ax_imu.legend(loc="upper left", fontsize=7, ncol=2)
         ax_imu.grid(True, alpha=0.25)
         row_idx += 1
@@ -654,25 +726,37 @@ def main():
     # Dummy Resultant Accelerations
     ax_d = ax[row_idx]
     for k, name in enumerate(triax_names):
-        ax_d.plot(dummy.time_s + offset, triax_arr[k], lw=0.9, label=name)
+        ax_d.plot(dummy.time_s + offset + t_shift, triax_arr[k], lw=0.9, label=name)
     if has_long_push_to_impact:
-        t_imp_rad = offset + t_dummy_impact
-        ax_d.axvline(t_imp_rad, color="crimson", ls=":", lw=1.2, alpha=0.85)
-        ax_d.text(t_imp_rad - 0.05, peak_dummy_g * 0.92, f"Floor Impact ({peak_dummy_g:.0f} g) ", color="crimson", ha="right", va="top", fontsize=8, fontweight="bold")
+        ax_d.set_yscale("symlog", linthresh=0.1, linscale=0.5)
+        y_top = max(float(np.nanmax(triax_arr)) * 1.4, 2.0)
+        ax_d.set_ylim(0.0, y_top)
+        ticks = [tk for tk in (0, 0.1, 1, 10, 100) if tk <= y_top]
+        ax_d.set_yticks(ticks)
+        ax_d.set_yticklabels([str(tk) for tk in ticks])
+        t_imp_plot = offset + t_dummy_impact + t_shift
+        ax_d.axvline(t_imp_plot, color="crimson", ls=":", lw=1.2, alpha=0.85)
+        ax_d.text(t_imp_plot - 0.05, peak_dummy_g * 0.92, f"Floor Impact ({peak_dummy_g:.0f} g) ", color="crimson", ha="right", va="top", fontsize=8, fontweight="bold")
     ax_d.set_xlim(x_min, x_max)
-    ax_d.set_ylabel("Dummy |a| [g]")
+    ax_d.set_ylabel("Dummy |a| [g]\n(log scale)" if has_long_push_to_impact else "Dummy |a| [g]")
     panel_num = row_idx + 1
-    ax_d.set_title(f"{panel_num}. Crash-Test Dummy Triaxial Resultant Accelerations (20 kHz) on Radar Time Axis")
+    ref_lbl = "Dummy T0 Reference Axis" if use_dummy_ref else "Radar Time Axis"
+    ax_d.set_title(f"{panel_num}. Crash-Test Dummy Triaxial Resultant Accelerations (20 kHz) on {ref_lbl}")
     if len(triax_names) <= 12:
         ax_d.legend(fontsize=7, ncol=3, loc="upper left")
     ax_d.grid(True, alpha=0.25)
     row_idx += 1
 
-    # Draw radar event lines on all time-series panels
+    # Draw T0 and radar event lines on all time-series panels
     for a_ in ax[:row_idx]:
+        if use_dummy_ref:
+            a_.axvline(0.0, color="#008080", ls="-", lw=1.2, alpha=0.85)
+            a_.text(0.0, a_.get_ylim()[1], "T0: Back Trigger (0.00s) ", color="#008080", rotation=90, va="top", ha="right", fontsize=7.5, fontweight="bold")
         for e in events:
-            a_.axvline(e["elapsed_s"], color="k", ls="--", lw=1.0, alpha=0.8)
-            a_.text(e["elapsed_s"], a_.get_ylim()[1], f" {e['label']}", rotation=90, va="top", fontsize=7.5, fontweight="bold")
+            ev_t = e["elapsed_s"] + t_shift
+            lbl_str = f" {e['label']} ({ev_t:+.2f}s)" if (use_dummy_ref and e["label"] == "PUSH_START") else f" {e['label']}"
+            a_.axvline(ev_t, color="k", ls="--", lw=1.0, alpha=0.8)
+            a_.text(ev_t, a_.get_ylim()[1], lbl_str, rotation=90, va="top", ha="left", fontsize=7.5, fontweight="bold")
 
     # Cross-Correlation Search Panel (only shown for unlinked legacy trials using xcorr search)
     if show_xcorr_panel:
@@ -684,14 +768,14 @@ def main():
             ax_xc.axvline(pressure_offset, color="#2ca02c", lw=1.2, ls="-.")
         for e in events:
             ax_xc.axvline(e["elapsed_s"], color="k", ls="--", lw=0.8, alpha=0.4)
-        ax_xc.set_xlim(x_min, x_max)
+        ax_xc.set_xlim(0.0, float(t_r[-1]))
         ax_xc.set_xlabel("Radar Time / Offset [s]")
         ax_xc.set_ylabel("Pearson r")
         ax_xc.set_title(f"{row_idx + 1}. Cross-Correlation Offset Search")
         ax_xc.legend(loc="upper left", fontsize=8)
         ax_xc.grid(True, alpha=0.25)
     else:
-        ax[-1].set_xlabel("Radar Time [s]")
+        ax[-1].set_xlabel("Time Relative to Dummy Back Trigger T0 [s]" if use_dummy_ref else "Radar Time [s]")
 
     for a_ in ax:
         a_.tick_params(labelbottom=True)

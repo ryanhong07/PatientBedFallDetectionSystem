@@ -8,6 +8,7 @@ import argparse
 import datetime
 import json
 import os
+import select
 import socket
 import sys
 import threading
@@ -27,7 +28,6 @@ try:
     HAS_MSVCRT = True
 except ImportError:
     HAS_MSVCRT = False
-    import select
     import termios
     import tty
 
@@ -128,8 +128,8 @@ class PressureMatSyncBridge:
             if event_label:
                 payload["event_label"] = event_label
             self.sock.sendto(json.dumps(payload).encode("utf-8"), ("127.0.0.1", 50555))
-            # Wait up to 80 ms for GUI reply
-            rlist, _, _ = select.select([self.sock], [], [], 0.08) if not HAS_MSVCRT else ([self.sock], [], [])
+            # Wait up to 150 ms for GUI reply (works on UDP sockets across Windows & Linux)
+            rlist, _, _ = select.select([self.sock], [], [], 0.15)
             if rlist:
                 data, _ = self.sock.recvfrom(4096)
                 msg = json.loads(data.decode("utf-8"))
@@ -275,8 +275,12 @@ def parse_args():
         help="Sensor mounting height above floor in meters (default: 2.5m)"
     )
     parser.add_argument(
-        "--start-pressure-on-init", action="store_true",
-        help="Start pressure mat recording immediately at radar startup (default: starts on 'p' PUSH_START or 'm')"
+        "--start-pressure-on-init", dest="start_pressure_on_init", action="store_true", default=True,
+        help="Start pressure mat recording immediately at radar startup (default: enabled)"
+    )
+    parser.add_argument(
+        "--wait-pressure-for-push", dest="start_pressure_on_init", action="store_false",
+        help="Wait to start pressure mat recording until 'p' PUSH_START or 'm' is pressed"
     )
     parser.add_argument(
         "--no-pressure-sync", action="store_true",
@@ -362,7 +366,7 @@ def main():
         print(f"Actual Max Speed       : +/-{actual_metrics.max_speed_m_s:.2f} m/s (resolution: {actual_metrics.speed_resolution_m_s:.3f} m/s)")
         print("-" * 68)
         print("LIVE EVENT KEYS (press in terminal OR in oob_plotter GUI):")
-        print("  [p]            : Mark PUSH_START + automatically START Pressure Mat recording!")
+        print("  [p]            : Mark PUSH_START in both Radar & Pressure Mat (or start Mat if idle)")
         print("  [m]            : Start Pressure Mat recording early (pre-push baseline)")
         print("  [l]            : Mark LANDED_FLOOR (dummy hits floor)")
         print("  [SPACE] or [s] : Mark SYNC_TAP (tap bed/dummy to sync with pressure mat & IMU)")
