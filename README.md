@@ -9,9 +9,9 @@ Standardized multi-modal patient bed-fall testbench (joint project between **TUM
 ---
 
 ## 📖 Quick Documentation Links
-* **Installation, Recording & Replay Commands**: [`Setup_instruction/README.md`](Setup_instruction/README.md)
-* **Multi-Sensor Synchronization, Math & Chart Guide**: [`synced_recordings/README.md`](synced_recordings/README.md)
-* **Radar Signal Processing Walkthrough (Raw Cube $\to$ MTI Energy)**: [`scripts/README.md`](scripts/README.md)
+* **Installation, Recording & Replay Commands**: [`setup_instruction/README.md`](setup_instruction/README.md)
+* **Multi-Sensor Synchronization, Math & Chart Guide**: [`synchronization/synced_recordings/README.md`](synchronization/synced_recordings/README.md)
+* **Radar Signal Processing Walkthrough (Raw Cube $\to$ MTI Energy)**: [`radar/scripts/README.md`](radar/scripts/README.md)
 
 ---
 
@@ -19,16 +19,13 @@ Standardized multi-modal patient bed-fall testbench (joint project between **TUM
 
 | Directory | Purpose |
 | :--- | :--- |
-| **[`Setup_instruction/`](Setup_instruction/README.md)** | First-time Python/SDK installation, live recording instructions (`record_fall_radar.py`), and replay/sync commands. |
-| **[`scripts/`](scripts/README.md)** | Main Python scripts for live recording (`record_fall_radar.py`), offline radar/pressure replay (`replay_fall_radar.py`, `replay_pressure_sensor.py`), and multi-sensor synchronization (`sync_dummy_radar.py`), plus the radar signal processing guide. |
-| **[`helpers/`](helpers/)** | Core signal-processing modules (`DopplerAlgo.py`, `DistanceAlgo.py`, `fft_spectrum.py`) and data loaders (`crashsoft_loader.py`, `pressure_loader.py`). |
-| **[`radar_recordings/`](radar_recordings/)** | **Raw Radar Data** — Unprocessed 4D IF ADC cubes (`*_trial.npz`, shape `[N_frames, 3, 64, 128]`) and hardware/event metadata (`*_meta.json`). |
-| **[`mat_recordings/`](mat_recordings/)** | **Raw Pressure Mat & Bed IMU Data** — 20-pixel pressure streams (`bed_recording_*.csv`) and companion 12.5 Hz 6-axis IMU logs (`*_imu.csv`). |
-| **[`dummy_recording/`](dummy_recording/)** | **Raw Dummy Ground Truth** — 20 kHz CrashSoft M=BUS accelerometer, force, and torque exports (`.xls` / `.csv` / ISO-MME) relative to back contact trigger $T_0 = 0\text{ s}$. |
-| **[`synced_recordings/`](synced_recordings/README.md)** | **Processed & Aligned Outputs** — Time-synchronized multi-sensor datasets (`*_synced.npz`), alignment metadata (`*_sync.json`), verification plots (`*_sync.png`), and full methodology documentation. |
-| **[`Image/`](Image/)** | Latest synchronization summary plots (`*_sync.png`) and testbench setup photos. |
-| **[`PressureSensor/`](PressureSensor/PlottingScriptTUM/README.md)** | BedGuard live GUI visualizer (`oob_plotter.py`), serial drivers, and hardware user manual. |
-| **[`RadarSensor/`](RadarSensor/README.md)** | Technical notes on the Infineon BGT60TR13C 60 GHz FMCW radar hardware and principles. |
-| **[`ROS2_UR10/`](ROS2_UR10/README.md)** | UR10e ROS2 driver setup, calibration config, and robot control notes. |
+| **[`setup_instruction/`](setup_instruction/README.md)** | First-time Python/SDK installation (`requirements.txt`), live recording instructions (`record_fall_radar.py`), and replay/sync commands. |
+| **[`radar/`](radar/scripts/README.md)** | Radar acquisition & analysis scripts (`radar/scripts/`), radar signal processing guide (`radar/scripts/README.md`), and the Infineon Radar SDK (`radar/radar_sdk/`). |
+| **[`recordings/`](recordings/)** | **All Raw Sensor Data** organized by modality:<br>• `recordings/radar_recordings/` — Unprocessed 4D IF ADC cubes (`*_trial.npz`) + metadata (`*_meta.json`)<br>• `recordings/mat_recordings/` — 20-pixel pressure streams (`bed_recording_*.csv`) + 12.5 Hz IMUs (`*_imu.csv`)<br>• `recordings/dummy_recording/` — 20 kHz CrashSoft dummy exports (`.xls` / `.csv` / ISO-MME) |
+| **[`synchronization/`](synchronization/synced_recordings/README.md)** | **Synchronization Pipeline & Outputs** — `sync_dummy_radar.py` and `synchronization/synced_recordings/` (`*_synced.npz`, `*_sync.json`, `*_sync.png`, and full methodology documentation). |
+| **[`helpers/`](helpers/)** | Shared signal-processing modules (`DopplerAlgo.py`, `DistanceAlgo.py`, `fft_spectrum.py`) and data loaders (`crashsoft_loader.py`, `pressure_loader.py`). |
+| **[`image/`](image/)** | Latest synchronization summary plots (`*_sync.png`) and testbench setup photos. |
+| **[`pressure_sensor/`](pressure_sensor/PlottingScriptTUM/README.md)** | BedGuard live GUI visualizer (`oob_plotter.py`), serial drivers, and hardware user manual. |
+| **[`ros2_ur10/`](ros2_ur10/README.md)** | UR10e ROS2 driver setup, calibration config, and robot control notes. |
 | **[`hardware/`](hardware/)** | 3D CAD models (`Sensor_case.SLDPRT`, `.STL`, `.3mf`) for the ceiling-mounted radar enclosure. |
-| **[`Documents/`](Documents/)** & **[`Journal/`](Journal/)** | Project specifications, radar tutorial slides, and literature review papers. |
+| **[`documents/`](documents/)** & **[`journal/`](journal/)** | Project specifications, radar tutorial slides, and literature review papers. |

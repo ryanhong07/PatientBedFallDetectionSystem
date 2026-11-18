@@ -13,7 +13,7 @@ Clone the repository and create a local Python virtual environment (`.venv`) fro
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r setup_instruction/requirements.txt
 ```
 
 ### Windows (PowerShell)
@@ -21,23 +21,23 @@ pip install -r requirements.txt
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r setup_instruction/requirements.txt
 ```
 
 ### Installing the Infineon Radar SDK (Required Only for Live Radar Recording)
-All offline replay and synchronization scripts (`replay_fall_radar.py`, `replay_pressure_sensor.py`, `sync_dummy_radar.py`) work immediately after `pip install -r requirements.txt`.
+All offline replay and synchronization scripts (`replay_fall_radar.py`, `replay_pressure_sensor.py`, `sync_dummy_radar.py`) work immediately after `pip install -r setup_instruction/requirements.txt`.
 
 To record live data from the **BGT60TR13C** radar sensor (`record_fall_radar.py`), install the Infineon `ifxradarsdk` wheel matching your operating system:
 
 ```bash
 # Linux (x86_64)
-pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-linux_x86_64.whl
+pip install radar/radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-linux_x86_64.whl
 
 # Windows (64-bit)
-pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-win_amd64.whl
+pip install radar/radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-win_amd64.whl
 
 # macOS (Universal2)
-pip install radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-macosx_10_14_universal2.whl
+pip install radar/radar_sdk/radar_sdk/python_wheels/ifxradarsdk-*-macosx_10_14_universal2.whl
 ```
 
 ---
@@ -50,11 +50,11 @@ Make sure your virtual environment is activated (`source .venv/bin/activate` or 
 Open a terminal and launch the BedGuard live visualizer to monitor all 20 pressure pixels and under-mattress IMUs in real time:
 
 ```bash
-python PressureSensor/PlottingScriptTUM/src/oob_plotter.py
+python pressure_sensor/PlottingScriptTUM/src/oob_plotter.py
 ```
-*(Or run `./PressureSensor/PlottingScriptTUM/start_plotter.sh`)*
+*(Or run `./pressure_sensor/PlottingScriptTUM/start_plotter.sh`)*
 
-* When `record_fall_radar.py` is running simultaneously, it communicates with `oob_plotter.py` over local UDP (`127.0.0.1:50555`) to automatically start, stamp events, and stop the pressure mat recording in `mat_recordings/`.
+* When `record_fall_radar.py` is running simultaneously, it communicates with `oob_plotter.py` over local UDP (`127.0.0.1:50555`) to automatically start, stamp events, and stop the pressure mat recording in `recordings/mat_recordings/`.
 * If `oob_plotter.py` is **not** open, `record_fall_radar.py` will automatically connect to the BedGuard USB serial port directly in the background.
 
 ### Step B: Record Synchronized Radar + Pressure Mat Trial
@@ -63,7 +63,7 @@ python PressureSensor/PlottingScriptTUM/src/oob_plotter.py
 In a second terminal from the project root, run:
 
 ```bash
-python scripts/record_fall_radar.py -t fall_left_01 --notes "Dummy sitting left edge, UR10 push"
+python radar/scripts/record_fall_radar.py -t fall_left_01 --notes "Dummy sitting left edge, UR10 push"
 ```
 
 * By default (`--start-pressure-on-init`), **both** the Radar and Pressure Mat start recording immediately on startup—wait 2–3 seconds for a clean resting baseline before starting the robot push *(pass `--wait-pressure-for-push` to revert to starting the mat on `p`)*.
@@ -74,47 +74,47 @@ python scripts/record_fall_radar.py -t fall_left_01 --notes "Dummy sitting left 
 * **`l`** (or **`2`** in GUI) — Mark **`LANDED_FLOOR`** when the dummy hits the floor
 * **`SPACE`** or **`s`** — Mark **`SYNC_TAP`** (manual tap on dummy/bed)
 * **`b`** — Mark **`ON_BED_STATIC`**
-* **`q`** or **`Ctrl+C`** — Stop **both** Radar and Pressure Mat recordings and save files to `radar_recordings/` and `mat_recordings/`
+* **`q`** or **`Ctrl+C`** — Stop **both** Radar and Pressure Mat recordings and save files to `recordings/radar_recordings/` and `recordings/mat_recordings/`
 
 ---
 
 ## 📊 3. How to Replay & Synchronize Recordings
 
 ### A. Replay Radar Recording (Range-Time, MTI & Micro-Doppler)
-Computes the Range FFT, MTI moving-target profile, and Micro-Doppler velocity spectrogram from the raw radar `.npz` cube in `radar_recordings/`:
+Computes the Range FFT, MTI moving-target profile, and Micro-Doppler velocity spectrogram from the raw radar `.npz` cube in `recordings/radar_recordings/`:
 
 ```bash
-# Replay the latest recording in radar_recordings/
-python scripts/replay_fall_radar.py
+# Replay the latest recording in recordings/radar_recordings/
+python radar/scripts/replay_fall_radar.py
 
 # Replay a specific file + play 2D Range-Doppler video frame-by-frame
-python scripts/replay_fall_radar.py radar_recordings/20261113_154906_trial.npz --play
+python radar/scripts/replay_fall_radar.py recordings/radar_recordings/20261113_154906_trial.npz --play
 ```
 
 ### B. Replay Pressure Mat & Bed IMU Recording (Interactive 4×5 Heatmap)
 Opens an interactive GUI with a 4×5 spatial bed heatmap, Center of Pressure (CoP) trajectory, total load & unloading rate ($-dP/dt$), and under-mattress IMU vibrations:
 
 ```bash
-# Replay the latest recording in mat_recordings/
-python scripts/replay_pressure_sensor.py
+# Replay the latest recording in recordings/mat_recordings/
+python radar/scripts/replay_pressure_sensor.py
 
 # Replay a specific pressure mat CSV
-python scripts/replay_pressure_sensor.py -i mat_recordings/bed_recording_2026-11-13_16-49-09.csv
+python radar/scripts/replay_pressure_sensor.py -i recordings/mat_recordings/bed_recording_2026-11-13_16-49-09.csv
 ```
 
 ### C. Synchronize All Sensors (Radar + Dummy + Pressure Mat)
-Aligns the ceiling radar (`radar_recordings/`), CrashSoft dummy accelerometers (`dummy_recording/`), and pressure mat (`mat_recordings/`) onto a single unified timeline (default: `T0 = 0.00 s` at dummy back contact trigger) and saves outputs to `synced_recordings/`:
+Aligns the ceiling radar (`recordings/radar_recordings/`), CrashSoft dummy accelerometers (`recordings/dummy_recording/`), and pressure mat (`recordings/mat_recordings/`) onto a single unified timeline (default: `T0 = 0.00 s` at dummy back contact trigger) and saves outputs to `synchronization/synced_recordings/`:
 
 ```bash
-# Auto-selects the latest trial from radar_recordings/, dummy_recording/, and mat_recordings/
-python scripts/sync_dummy_radar.py
+# Auto-selects the latest trial from recordings/radar_recordings/, recordings/dummy_recording/, and recordings/mat_recordings/
+python synchronization/sync_dummy_radar.py
 
 # Or specify files explicitly:
-python scripts/sync_dummy_radar.py \
-  --radar radar_recordings/20261113_154906_trial.npz \
-  --dummy dummy_recording/dummyradarmattress_robotpush.csv \
-  --pressure mat_recordings/bed_recording_2026-11-13_16-49-09.csv
+python synchronization/sync_dummy_radar.py \
+  --radar recordings/radar_recordings/20261113_154906_trial.npz \
+  --dummy recordings/dummy_recording/dummyradarmattress_robotpush.csv \
+  --pressure recordings/mat_recordings/bed_recording_2026-11-13_16-49-09.csv
 
 # Plot on the radar-start clock instead of Dummy T0 = 0.00s:
-python scripts/sync_dummy_radar.py --time-ref radar
+python synchronization/sync_dummy_radar.py --time-ref radar
 ```
