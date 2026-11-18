@@ -59,31 +59,30 @@ This compresses extreme spikes and puts radar energy, dummy $g$'s, and mattress 
 
 ---
 
-## 3. How the Time Offsets Are Calculated
+## 3. How the Time Offsets & Sampling Rates Are Aligned
 
-### Step 1: Aligning Radar $\leftrightarrow$ Dummy (`offset_s`)
+### Step 1: Aligning Radar $\leftrightarrow$ Dummy (`offset_s`) & Human Reaction Delay
 The script selects the most accurate method available for the trial:
 
-* **Method 1 — Direct `PUSH_START` Anchoring (`method: "push_start_anchor"`)**:
-  Used for full robot-push fall trials where the operator pressed `p` (`PUSH_START`) at the start of the push and the dummy exhibits a high-g floor impact ($>20\,g$ after $>1.5\text{ s}$).
-  * Because CrashSoft $T_0 = 0\text{ s}$ is triggered at the start of the push, `offset_s` ($\Delta t_{\text{dummy}}$) is anchored directly to `PUSH_START`.
-  * The floor impact at $t_{\text{impact}}$ then maps to $t_{\text{radar}} = \Delta t_{\text{dummy}} + t_{\text{impact}}$, which is verified against the `LANDED_FLOOR` marker and the radar micro-Doppler cessation.
-* **Method 2 — Coarse Event Marker + Fine Cross-Correlation (`method: "xcorr"`)**:
-  * **Coarse Alignment**: If a `SYNC_TAP` event was recorded on the radar, the script detects the first sharp accelerometer spike ($>8\,\sigma_{\text{MAD}}$ above rest) in the dummy data and computes a coarse offset: $\Delta t_{\text{coarse}} = t_{\text{tap,radar}} - t_{\text{tap,dummy}}$.
-  * **Fine Search**: Searches a $\pm 1.0\text{ s}$ window around the coarse offset in $2\text{ ms}$ steps to find the lag that maximizes Pearson correlation $r$ between `zscore_log(radar_E)` and `zscore_log(d_act)`.
-  * **Unmarked Fallback**: If no key events exist, performs a full-range cross-correlation search across the entire radar recording duration.
+* **Method 1 — `PUSH_START` + On-Bed Cross-Correlation (`method: "push_start_onbed_xcorr"`)**:
+  Used for full robot-push fall trials where the physical CrashSoft contact trigger taped behind the dummy's back defines **`T0 = 0.00 s`**, and the operator presses `p` (`PUSH_START`) upon seeing the robot touch the dummy.
+  * Because `PUSH_START` is pressed after a short human visual reaction delay ($\Delta t_{\text{human}} \in [0.00\text{ s}, 0.50\text{ s}]$), `estimate_human_reaction_delay()` isolates the **on-bed window** (`0.0 s` to `t_impact - 0.45 s`) of the smoothed (`0.10 s` moving RMS) dummy accelerometers and slides the Pressure Mat's `unloading_rate + Mat IMU` activity across `[0.00 s, 0.50 s]` in `2 ms` steps.
+  * At each step, **Pearson correlation ($r$)** scores the unitless shape match across all overlapping points, picking the delay that aligns the dummy's bed-exit drop with the mat's `Peak -dP/dt` (for example, `0.232 s` in trial `20261113_154906`).
+  * Setting `offset_s = push_start - human_reaction_delay_s` locks `T0 = 0.00 s` onto the master timeline.
+* **Method 2 — Coarse Event Marker + Full Cross-Correlation (`method: "xcorr"`)**:
+  For legacy trials without a co-triggered pressure recording or without a $>20\,g$ floor impact, `xcorr_offset()` searches $\pm 1.0\text{ s}$ around `SYNC_TAP` / `PUSH_START` (or the full recording) in $2\text{ ms}$ steps to maximize Pearson $r$ between `zscore_log(radar_E)` and `zscore_log(d_act)`.
 
 ### Step 2: Aligning Radar $\leftrightarrow$ Pressure Mat (`pressure_offset_s`)
-
 * **Method 1 — Co-Triggered Recording (`method: "co_triggered_push_start"`)**:
-  When recorded using `record_fall_radar.py`, pressing `p` (`PUSH_START`) or `m` triggers the pressure mat recording and saves `started_radar_elapsed_s` inside the radar `_meta.json` file.
-  * This provides an exact software co-trigger: `pressure_offset_s = started_radar_elapsed_s`.
+  When recorded with `record_fall_radar.py`, the Pressure Mat and Radar run on the same laptop clock (`started_radar_elapsed_s` saved in `_meta.json`), giving an exact software alignment (`pressure_offset_s = started_radar_elapsed_s`).
 * **Method 2 — Joint Cross-Correlation Triangle (`method: "joint_xcorr_triangle"` / `"xcorr_radar_pressure"`)**:
-  For legacy recordings started manually without co-trigger metadata, the script computes two independent cross-correlations:
-  1. **Direct Radar $\leftrightarrow$ Pressure** cross-correlation (`offset_pr_direct`)
-  2. **Dummy $\leftrightarrow$ Pressure** cross-correlation (`offset_pd`), which implies a radar-to-pressure offset of:
-     $$\Delta t_{\text{pr, implied}} = \Delta t_{\text{dummy}} - \Delta t_{\text{pd}}$$
-  * We check the **triangle closure error**: $|\Delta t_{\text{pr, direct}} - \Delta t_{\text{pr, implied}}|$. If the two paths agree within $0.25\text{ s}$ and Dummy $\leftrightarrow$ Pressure correlation is strong ($r \ge 0.85$), both estimates are averaged for maximum robustness.
+  For legacy recordings started manually without co-trigger metadata, the script computes both direct Radar $\leftrightarrow$ Pressure and Dummy $\leftrightarrow$ Pressure cross-correlations and averages them if triangle closure error is $\le 0.25\text{ s}$.
+
+### Step 3: Matching Different Sampling Rates onto the 20 Hz Radar Grid (`0.05 s`)
+* **Pressure Mat (~10 Hz $\rightarrow$ 20 Hz)**: De-jittered timestamps are **linearly interpolated** (`np.interp`) onto every `0.05 s` radar frame (`per_frame_pressure`).
+* **Crash-Test Dummy (20,000 Hz $\rightarrow$ 20 Hz)**: Each `0.05 s` bucket (~1,000 samples) is summarized by **two** values per channel (`per_frame_dummy`):
+  * `dummy_frame_mean_g` — **Mean** acceleration (smoothly captures leaning and tilting).
+  * `dummy_frame_peak_g` — **Peak** $|a|$ (preserves split-second floor impact spikes like $179\,g$).
 
 ---
 
@@ -105,17 +104,27 @@ During synchronization, `helpers/pressure_loader.py` and `scripts/sync_dummy_rad
 For every synchronized trial `<TRIAL>`, three files are generated:
 
 ### 1. `<TRIAL>_sync.png`
-A 4-to-5 panel visual verification plot aligned on the unified Radar time axis (`0 s` to end of trial):
-* **Panel 1**: Normalized activity overlay (Radar MTI energy + Dummy activity + Pressure Mat unloading/IMU activity).
-* **Panel 2**: BedGuard 20-pixel total load drop (black), top 5 active individual pixels, and unloading rate $-dP/dt$ (red shaded).
-* **Panel 3**: Dual Bed Frame IMUs (`IMU 1` and `IMU 2` linear vibration and angular motion).
-* **Panel 4**: Crash-test dummy 20 kHz triaxial resultant accelerations ($|a|$ in $g$) with floor-impact annotation.
+A 4-to-5 panel visual verification plot aligned by default on **`Time Relative to Dummy Back Trigger T0 [s]`** (`T0 = 0.00 s` at the physical robot-push contact trigger; pass `--time-ref radar` to plot on the radar-start axis):
+
+* **Panel 1 — `Synchronized Multi-Sensor Timeline`**:
+  Overlays all three sensors on a shared unitless `z`-score scale (`zscore_log`, see Section 2D):
+  * **Blue (`Radar MTI motion energy`)**: Per-frame Range FFT ($0.3\text{–}2.5\text{ m}$) with stationary background (bed/floor) subtracted across the 64 chirps (see [`../scripts/README.md`](../scripts/README.md) for the step-by-step radar signal processing walkthrough).
+  * **Orange (`Dummy tipping/fall activity`)**: `0.05 s` moving RMS across all 6 accelerometer channels, clipped at $1.5\times$ the pre-impact 99th percentile so gentle leaning and the frog-squat drop remain visible alongside the floor crash.
+  * **Green (`Pressure mat unloading + Mat IMU activity`)**: Derived `unloading_rate + 25 × (IMU1 + IMU2)` motion.
+* **Panel 2 — `BedGuard 20-Pixel Pressure Mat`**:
+  * **Black line (`Total Active Load`)**: Sum of $\max(0,\ \text{Raw} - \text{Baseline} - \text{Drift})$ across **all 20 pixels (`S0–S19`)**, where `Baseline` is the empty-mattress calibration tare stored in the controller and `Drift` tracks slow foam creep/warm-up.
+  * **Colored lines**: Top 5 heaviest pixels plotted for clarity (e.g., `S17–S19` along the bed edge `Zone 3`, and `S12–S13` in `Zone 2`).
+  * **Pink shaded curve (`-dP/dt`)**: Derived negative time derivative of `total_raw` (`counts/s`), typically showing **Peak 1** (torso leaning forward onto planted feet) and **Peak 2** (buttocks sliding off the mattress edge).
+* **Panel 3 — `Under-Mattress IMUs (12.5 Hz)`**:
+  Plots the derived linear acceleration deviation (`|a - a_rest|` in $\text{m/s}^2$) and angular velocity (`|ω| × 10` in $\text{rad/s}$, scaled by `10×` purely for visibility on the same Y-axis) from the 2 IMUs built into the mat underneath the mattress, capturing mattress decompression when the dummy slips off the edge.
+* **Panel 4 — `Crash-Test Dummy Triaxial Resultant Accelerations (20 kHz)`**:
+  Plots the unclipped resultant $|a|$ in $g$ on a **symmetric log (`symlog`)** Y-axis (`0, 0.1, 1, 10, 100 g`) so gentle leaning (`0.1–0.4 g`), the frog-squat drop (`~1 g`), and the floor crash (`179 g`) are all clearly visible together.
 
 ### 2. `<TRIAL>_sync.json`
 Human-readable JSON summary containing:
-* `offset_s` (Radar $\leftrightarrow$ Dummy offset) and `method`
+* `offset_s`, `method`, `human_reaction_delay_s`, and `onbed_xcorr_r`
 * `dummy_floor_impact_s`, `dummy_floor_impact_radar_s`, and `dummy_peak_g`
-* `pressure_sync`: `pressure_offset_s`, `triangle_closure_error_s`, correlation scores, and all biomechanical unloading timestamps in both pressure time and radar time.
+* `pressure_sync`: `pressure_offset_s`, `triangle_closure_error_s`, correlation scores, and all biomechanical unloading timestamps in pressure time (`events_pressure_time`), radar time (`events_radar_time`), and dummy `T0` time (`events_dummy_time`).
 
 ### 3. `<TRIAL>_synced.npz`
 Compressed NumPy archive containing both **full-rate synchronized signals** and **frame-aligned features** resampled onto the exact 20 Hz radar frames (ready for ML training):
