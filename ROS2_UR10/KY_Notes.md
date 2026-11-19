@@ -57,6 +57,12 @@ ros2 launch ur_robot_driver test_joint_trajectory_controller.launch.py
 ros2 action send_goal /scaled_joint_trajectory_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{trajectory: {joint_names: ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint', 'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint'], points: [{positions: [3.142, -2.356, 2.356, 0.000, 1.571, 1.571], time_from_start: {sec: 3}}], header: {stamp: {sec: 0, nanosec: 0}}}}"
 
 
+```
+
+
+```
+# test joint torque controller
+./home/ky/ros2_ws/src/Universal_Robots_ROS2_Driver/ur_robot_driver/examples/test_force_mode.py
 
 ```
 ## calibrate robot
@@ -80,3 +86,6 @@ joints:
 - These broadcasters are read-only
 - read states from the robot and publish them on a ROS topic.
 - don’t claim any resources and can be combined freely.
+
+
+
