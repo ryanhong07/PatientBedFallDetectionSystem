@@ -4,18 +4,22 @@ For synchronization of the Force Torque Sensor and then the Robot Arm, we record
 For installation, read through "installation.md" and for more commands "KY_Notes.md". Make sure to calibrate the robot before running!
 
 ## Workflow
+Run the following in a tmux terminal
 
 ```
-# run the following in a tmux terminal
-
 ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur10e robot_ip:=172.16.15.9 kinematics_params_file:="${HOME}/my_robot_calibration.yaml" headless_mode:=true launch_rviz:=false
 ```
 
+Then open a split terminal and run the following code in the it in the respective directory
+
 ```
-# open a split terminal and run the following code in the it in the respective directory
+#enable ports first and source ROS2
+cd $HOME/PatientBedFallDetectionSystem/ROS2_UR10
+newgrp dialout
+source /opt/ros/humble/setup.bash  
 
-python3 ROS2_UR10/execute_and_record.py
-
+# execute
+python3 ROS2_UR10/main_exec_rec.py
 ```
 
 #

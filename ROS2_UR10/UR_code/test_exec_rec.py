@@ -1,3 +1,7 @@
+"""
+Program automatically stops when .URP program finishes or max_run_timeout_sec is reached.
+"""
+
 import csv
 import sys
 import threading

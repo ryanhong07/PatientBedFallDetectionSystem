@@ -1,8 +1,11 @@
 import csv
+import os
 import sys
 import threading
 import time
+from datetime import datetime
 
+from gsv86lib import gsv86
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -15,7 +18,10 @@ class RecordAndRunURP(Node):
     def __init__(
         self,
         urp_filename: str = "MRBE_team_project/push.urp",
-        csv_path: str = "ee_pose_log.csv",
+        csv_path: str = "output/ee_pose_log.csv",
+        gsv_port: str = "/dev/ttyACM0",
+        gsv_baudrate: int = 230400,
+        gsv_output_dir: str = "./output",
         rate_hz: float = 50.0,
         base_frame: str = "base_link",
         ee_frame: str = "tool0",
@@ -25,6 +31,9 @@ class RecordAndRunURP(Node):
     ):
         super().__init__("record_and_run_urp")
         self.urp_filename = urp_filename
+        self.gsv_port = gsv_port
+        self.gsv_baudrate = gsv_baudrate
+        self.gsv_output_dir = gsv_output_dir
         self.base_frame = base_frame
         self.ee_frame = ee_frame
         self.period = 1.0 / rate_hz
@@ -41,6 +50,7 @@ class RecordAndRunURP(Node):
             IsProgramRunning, "/dashboard_client/program_running"
         )
 
+        # UR EE pose CSV setup
         self.csv_file = open(csv_path, mode="w", newline="")
         self.writer = csv.writer(self.csv_file)
         self.writer.writerow(
@@ -48,12 +58,61 @@ class RecordAndRunURP(Node):
         )
         self.csv_file.flush()
 
+        # GSV-86 6-channel CSV setup
+        os.makedirs(self.gsv_output_dir, exist_ok=True)
+        stamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.gsv_csv_path = os.path.join(
+            self.gsv_output_dir, f"gsv_six_axis_{stamp_str}.csv"
+        )
+        self.gsv_csv_file = open(self.gsv_csv_path, mode="w", newline="", encoding="utf-8")
+        self.gsv_writer = csv.writer(self.gsv_csv_file)
+        self.gsv_writer.writerow(
+            ["host_time_sec", "ch1", "ch2", "ch3", "ch4", "ch5", "ch6"]
+        )
+        self.gsv_csv_file.flush()
+
+        self._gsv_dev = None
+        self._gsv_lock = threading.Lock()
+
         self._stop_event = threading.Event()
         self._log_thread = threading.Thread(target=self._record_loop, daemon=True)
+        self._gsv_thread = threading.Thread(target=self._gsv_record_loop, daemon=True)
         self.get_logger().info(f"Logging {self.base_frame} -> {self.ee_frame} to {csv_path}")
+        self.get_logger().info(f"Logging GSV 6 channels to {self.gsv_csv_path}")
+
+    def _init_gsv(self):
+        with self._gsv_lock:
+            if self._gsv_dev is None:
+                self._gsv_dev = gsv86(self.gsv_port, self.gsv_baudrate)
+                self._gsv_dev.StartTransmission()
+                time.sleep(0.05)
+
+    def _read_six_channels(self):
+        with self._gsv_lock:
+            if self._gsv_dev is None:
+                return None
+            measurement = self._gsv_dev.ReadValue()
+
+        if measurement is None or getattr(measurement, "data", None) is None:
+            return None
+
+        getters = [
+            getattr(measurement, f"getChannel{i}", None) for i in range(1, 7)
+        ]
+        if not all(callable(g) for g in getters):
+            raise AttributeError(
+                "Could not find getChannel1..getChannel6 on measurement object."
+            )
+
+        try:
+            return [g() for g in getters]
+        except TypeError:
+            return None
 
     def start_recording(self):
+        self._init_gsv()
         self._log_thread.start()
+        self._gsv_thread.start()
 
     def _record_loop(self):
         next_tick = time.monotonic()
@@ -78,6 +137,23 @@ class RecordAndRunURP(Node):
                 self._stop_event.wait(sleep_time)
             else:
                 next_tick = time.monotonic()
+
+    def _gsv_record_loop(self):
+        t0 = time.monotonic()
+        while not self._stop_event.is_set():
+            try:
+                ch_values = self._read_six_channels()
+                if ch_values is not None:
+                    now_rel = time.monotonic() - t0
+                    self.gsv_writer.writerow([f"{now_rel:.6f}", *ch_values])
+                else:
+                    time.sleep(0.002)
+            except Exception as ex:
+                self.get_logger().warn(
+                    f"GSV read error: {ex}",
+                    throttle_duration_sec=2.0,
+                )
+                time.sleep(0.01)
 
     def _call_service_sync(self, client, request, srv_name: str, timeout_sec: float = 10.0):
         if not client.wait_for_service(timeout_sec=timeout_sec):
@@ -175,9 +251,28 @@ class RecordAndRunURP(Node):
         self._stop_event.set()
         if self._log_thread.is_alive():
             self._log_thread.join(timeout=2.0)
+        if self._gsv_thread.is_alive():
+            self._gsv_thread.join(timeout=2.0)
+
+        with self._gsv_lock:
+            if self._gsv_dev is not None:
+                try:
+                    self._gsv_dev.stopCSVrecording()
+                except Exception:
+                    pass
+                try:
+                    if hasattr(self._gsv_dev, "StopTransmission"):
+                        self._gsv_dev.StopTransmission()
+                except Exception:
+                    pass
+                self._gsv_dev = None
+
         self.csv_file.flush()
         self.csv_file.close()
-        self.get_logger().info("Stopped recording and saved CSV.")
+
+        self.gsv_csv_file.flush()
+        self.gsv_csv_file.close()
+        self.get_logger().info("Stopped EE pose and GSV recording and saved CSVs.")
 
 
 def main():

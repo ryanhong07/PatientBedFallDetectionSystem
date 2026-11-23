@@ -16,5 +16,5 @@ venv/
 
 # Vendor Radar SDK (large binaries & wheels)
 radar/radar_sdk/
-
+ROS2_UR10/output/
 # Data recordings
