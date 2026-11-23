@@ -107,6 +107,38 @@ def zscore_log(x):
     return (y - y.mean()) / (y.std() + 1e-12)
 
 
+def smooth_imu_signal(sig):
+    """Remove 12.5 Hz Nyquist sawtooth ripple and stationary sensor noise floor."""
+    if len(sig) < 5:
+        return sig
+    from scipy.signal import medfilt
+    # [0.25, 0.5, 0.25] binomial kernel has an exact zero at the 2-sample sawtooth frequency
+    s = np.convolve(np.pad(sig, (1, 1), mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    s = medfilt(s, kernel_size=3)
+    floor = float(np.percentile(s, 20.0))
+    return np.maximum(0.0, s - floor)
+
+
+def filter_dummy_triax_for_plot(triax_arr, fs_hz):
+    """
+    Zero-phase 20 Hz Butterworth low-pass filter for the low-g (<2 g) leaning/squat
+    region while preserving the unattenuated 20 kHz floor-impact peaks (>5 g).
+    """
+    from scipy.signal import butter, filtfilt
+    out = np.zeros_like(triax_arr, dtype=np.float64)
+    nyq = 0.5 * fs_hz
+    b, a = butter(4, min(20.0 / nyq, 0.95), btype="low")
+    for k in range(triax_arr.shape[0]):
+        v = triax_arr[k].astype(np.float64)
+        v_lo = np.maximum(0.0, filtfilt(b, a, v))
+        # Subtract tiny ADC quantization floor (~0.015 g) measured in initial rest
+        rest_floor = float(np.median(v_lo[:min(1000, len(v_lo))]))
+        v_lo = np.maximum(0.0, v_lo - min(rest_floor, 0.025))
+        w = np.clip((v - 2.0) / 3.0, 0.0, 1.0)
+        out[k] = w * v + (1.0 - w) * v_lo
+    return out
+
+
 def xcorr_offset(t_r, radar_sig, t_d, dummy_sig, lag_min, lag_max, step=0.002, min_overlap=0.5):
     """Search offset (t_radar = t_dummy + lag) maximising Pearson correlation."""
     lags = np.arange(lag_min, lag_max + step, step)
@@ -293,6 +325,11 @@ def main():
         default="dummy",
         help="Reference clock for plots: 'dummy' (T0=0s at back contact trigger) or 'radar' (0s at radar start)",
     )
+    p.add_argument(
+        "--no-delay-comp",
+        action="store_true",
+        help="Plot without on-bed cross-correlation / human reaction delay compensation (saves *_sync_no_delay.png)",
+    )
     p.add_argument("--no-plot", action="store_true", help="skip generating plots")
     p.add_argument("--no-show", action="store_true", help="save plot to file without opening interactive window")
     args = p.parse_args()
@@ -437,14 +474,14 @@ def main():
         # correcting for the operator's visual reaction delay via on-bed cross-correlation.
         coarse = float(push_start)
         p_push_in_mat_s = max(0.0, coarse - float(co_trig_p_start)) if co_trig_p_start is not None else 0.0
-        if pressure is not None:
+        if pressure is not None and not args.no_delay_comp:
             human_delay_s, onbed_r = estimate_human_reaction_delay(
                 pressure, dummy, t_dummy_impact, p_push_time_s=p_push_in_mat_s
             )
         offset = coarse - human_delay_s
         _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, 0.0, float(t_r[-1]))
         score = float(np.interp(offset, lags, np.nan_to_num(scores, nan=0.0)))
-        if pressure is not None:
+        if onbed_r is not None:
             print(
                 f"Sync   (Radar<->Dummy): PUSH_START={coarse:.3f}s, human reaction delay={human_delay_s:.3f}s "
                 f"(on-bed r={onbed_r:.3f}) -> T0={offset:.3f}s in radar time "
@@ -456,7 +493,7 @@ def main():
                 f"(floor impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s -> t_radar={offset + t_dummy_impact:.3f}s)"
             )
         result.update(
-            method="push_start_onbed_xcorr" if pressure is not None else "push_start_anchor",
+            method="push_start_onbed_xcorr" if onbed_r is not None else "push_start_anchor",
             coarse_offset_s=round(coarse, 4),
             push_start_radar_s=round(coarse, 4),
             human_reaction_delay_s=round(human_delay_s, 4),
@@ -633,12 +670,13 @@ def main():
 
     stem = os.path.splitext(os.path.basename(radar_path))[0]
     base = str(outdir_path / stem)
-    out_npz = base + "_synced.npz"
-    out_json = base + "_sync.json"
-    np.savez_compressed(out_npz, **save_dict)
-    with open(out_json, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
-    print(f"Saved    : {out_npz}\nSaved    : {out_json}")
+    if not args.no_delay_comp:
+        out_npz = base + "_synced.npz"
+        out_json = base + "_sync.json"
+        np.savez_compressed(out_npz, **save_dict)
+        with open(out_json, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+        print(f"Saved    : {out_npz}\nSaved    : {out_json}")
 
     if args.no_plot:
         return
@@ -702,7 +740,7 @@ def main():
 
         ax_p.set_ylabel("Pressure Load\n[counts]")
         ax_p.set_xlim(x_min, x_max)
-        ax_p.set_title("2. BedGuard 20-Pixel Pressure Mat — Load Drop & Unloading Rate During Fall")
+        ax_p.set_title("2. Pressure Mat — Bed Weight & Unloading Rate")
         ax_p.legend(loc="upper left", fontsize=7, ncol=3)
         ax_p.grid(True, alpha=0.25)
         row_idx += 1
@@ -715,21 +753,22 @@ def main():
         ]:
             if len(t_i) > 0:
                 n_rest = max(5, min(25, len(acc_i) // 3))
-                acc_dev = np.linalg.norm(acc_i - np.median(acc_i[:n_rest], axis=0), axis=1)
-                gyr_dev = np.linalg.norm(gyr_i - np.median(gyr_i[:n_rest], axis=0), axis=1)
+                acc_dev = smooth_imu_signal(np.linalg.norm(acc_i - np.median(acc_i[:n_rest], axis=0), axis=1))
+                gyr_dev = smooth_imu_signal(np.linalg.norm(gyr_i - np.median(gyr_i[:n_rest], axis=0), axis=1))
                 ax_imu.plot(t_i + pressure_offset + t_shift, acc_dev, lw=1.3, color=c_i, label=f"Mat IMU {imu_id} |a - a_rest| [m/s²]")
                 ax_imu.plot(t_i + pressure_offset + t_shift, gyr_dev * 10.0, lw=1.0, ls="--", color=c_i, alpha=0.75, label=f"Mat IMU {imu_id} |ω| × 10 [rad/s]")
         ax_imu.set_xlim(x_min, x_max)
         ax_imu.set_ylabel("Mat IMU\n[m/s² | 10×rad/s]")
-        ax_imu.set_title("3. Under-Mattress IMUs (12.5 Hz) — Mattress Decompression & Tilt During Push/Tip-Over")
+        ax_imu.set_title("3. Under-Mattress IMUs — Mattress Vibration & Tilt")
         ax_imu.legend(loc="upper left", fontsize=7, ncol=2)
         ax_imu.grid(True, alpha=0.25)
         row_idx += 1
 
-    # Dummy Resultant Accelerations
+    # Dummy Resultant Accelerations (filtered for low-g noise)
     ax_d = ax[row_idx]
+    triax_plot = filter_dummy_triax_for_plot(triax_arr, dummy.fs_hz)
     for k, name in enumerate(triax_names):
-        ax_d.plot(dummy.time_s + offset + t_shift, triax_arr[k], lw=0.9, label=name)
+        ax_d.plot(dummy.time_s + offset + t_shift, triax_plot[k], lw=1.0, label=name)
     if has_long_push_to_impact:
         ax_d.set_yscale("symlog", linthresh=0.1, linscale=0.5)
         y_top = max(float(np.nanmax(triax_arr)) * 1.4, 2.0)
@@ -743,8 +782,7 @@ def main():
     ax_d.set_xlim(x_min, x_max)
     ax_d.set_ylabel("Dummy |a| [g]\n(log scale)" if has_long_push_to_impact else "Dummy |a| [g]")
     panel_num = row_idx + 1
-    ref_lbl = "Dummy T0 Reference Axis" if use_dummy_ref else "Radar Time Axis"
-    ax_d.set_title(f"{panel_num}. Crash-Test Dummy Triaxial Resultant Accelerations (20 kHz) on {ref_lbl}")
+    ax_d.set_title(f"{panel_num}. Crash-Test Dummy — Body Acceleration")
     if len(triax_names) <= 12:
         ax_d.legend(fontsize=7, ncol=3, loc="upper left")
     ax_d.grid(True, alpha=0.25)
@@ -784,7 +822,8 @@ def main():
         a_.tick_params(labelbottom=True)
 
     plt.tight_layout()
-    out_png = base + "_sync.png"
+    png_suffix = "_sync_no_delay.png" if args.no_delay_comp else "_sync.png"
+    out_png = base + png_suffix
     plt.savefig(out_png, dpi=150)
     img_dir = PROJECT_ROOT / "image"
     img_dir.mkdir(parents=True, exist_ok=True)
