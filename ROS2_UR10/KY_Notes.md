@@ -1,24 +1,6 @@
 # KY's Notes
 robot ip: 172.16.15.9
 
-## Important
-```
-!!!WARNING!!!
- sudo nano ~/workspace/ros_ur_driver/src/Universal_Robots_ROS2_Driver/ur_robot_driver/config/test_goal_publishers_config.yaml
-#check_starting_point: false
-
-
-colcon build --symlink-install
-source /opt/ros/humble/setup.bash
-ros2 launch ur_robot_driver test_scaled_joint_trajectory_controller.launch.py
-```
-After saving, re-run colcon build (or directly re-run the test script; if it's a binary installation, modify the corresponding file under the /opt/ros/humble path).
-
-```
-
-
-```
-
 ## Commands
 
 ```
@@ -89,3 +71,15 @@ joints:
 
 
 
+## Important
+```
+!!!WARNING!!!
+ sudo nano ~/workspace/ros_ur_driver/src/Universal_Robots_ROS2_Driver/ur_robot_driver/config/test_goal_publishers_config.yaml
+#check_starting_point: false
+
+
+colcon build --symlink-install
+source /opt/ros/humble/setup.bash
+ros2 launch ur_robot_driver test_scaled_joint_trajectory_controller.launch.py
+```
+After saving, re-run colcon build (or directly re-run the test script; if it's a binary installation, modify the corresponding file under the /opt/ros/humble path).

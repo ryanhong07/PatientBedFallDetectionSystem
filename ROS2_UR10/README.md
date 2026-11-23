@@ -64,3 +64,5 @@ look into FoxGlove
 
 
 [UR Client Library polyscope compatibility table](https://github.com/UniversalRobots/Universal_Robots_Client_Library/blob/master/doc/polyscope_compatibility.rst)
+
+[Force Torque Sensor API](https://github.com/me-systeme/gsv86lib)
