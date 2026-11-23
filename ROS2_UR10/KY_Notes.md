@@ -83,3 +83,7 @@ source /opt/ros/humble/setup.bash
 ros2 launch ur_robot_driver test_scaled_joint_trajectory_controller.launch.py
 ```
 After saving, re-run colcon build (or directly re-run the test script; if it's a binary installation, modify the corresponding file under the /opt/ros/humble path).
+
+
+## WIP Torque Controllers
+/home/ky/ros2_ws/src/Universal_Robots_ROS2_Driver/ur_robot_driver/examples/forcemode_z_axis.py
