@@ -1,9 +1,14 @@
+"""
+ee_poses are recorded relative to base_frame; so X moves in base frame, TCP changes in Z
+"""
+
 import csv
 import os
 import sys
 import threading
 import time
 from datetime import datetime
+import pandas as pd
 
 from gsv86lib import gsv86
 import rclpy
@@ -18,10 +23,9 @@ class RecordAndRunURP(Node):
     def __init__(
         self,
         urp_filename: str = "MRBE_team_project/push.urp",
-        csv_path: str = "output/ee_pose_log.csv",
         gsv_port: str = "/dev/ttyACM0",
         gsv_baudrate: int = 230400,
-        gsv_output_dir: str = "./output",
+        output_dir: str = "./output",
         rate_hz: float = 50.0,
         base_frame: str = "base_link",
         ee_frame: str = "tool0",
@@ -33,7 +37,7 @@ class RecordAndRunURP(Node):
         self.urp_filename = urp_filename
         self.gsv_port = gsv_port
         self.gsv_baudrate = gsv_baudrate
-        self.gsv_output_dir = gsv_output_dir
+        self.output_dir = output_dir
         self.base_frame = base_frame
         self.ee_frame = ee_frame
         self.period = 1.0 / rate_hz
@@ -50,19 +54,26 @@ class RecordAndRunURP(Node):
             IsProgramRunning, "/dashboard_client/program_running"
         )
 
+        os.makedirs(self.output_dir, exist_ok=True)
+        stamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.timestamp = self.stamp
+
         # UR EE pose CSV setup
-        self.csv_file = open(csv_path, mode="w", newline="")
-        self.writer = csv.writer(self.csv_file)
-        self.writer.writerow(
+        self.ee_pose_csv_path = os.path.join(
+            self.output_dir, f"ee_pose_{stamp_str}.csv"
+        )
+        self.ee_pose_csv_file = open(self.ee_pose_csv_path, mode="w", newline="")
+        self.ee_pose_writer = csv.writer(self.ee_pose_csv_file)
+        self.ee_pose_writer.writerow(
             ["stamp_sec", "x", "y", "z", "qx", "qy", "qz", "qw"]
         )
-        self.csv_file.flush()
+        self.ee_pose_csv_file.flush()
+
+
 
         # GSV-86 6-channel CSV setup
-        os.makedirs(self.gsv_output_dir, exist_ok=True)
-        stamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.gsv_csv_path = os.path.join(
-            self.gsv_output_dir, f"gsv_six_axis_{stamp_str}.csv"
+            self.output_dir, f"gsv_six_axis_{stamp_str}.csv"
         )
         self.gsv_csv_file = open(self.gsv_csv_path, mode="w", newline="", encoding="utf-8")
         self.gsv_writer = csv.writer(self.gsv_csv_file)
@@ -77,7 +88,7 @@ class RecordAndRunURP(Node):
         self._stop_event = threading.Event()
         self._log_thread = threading.Thread(target=self._record_loop, daemon=True)
         self._gsv_thread = threading.Thread(target=self._gsv_record_loop, daemon=True)
-        self.get_logger().info(f"Logging {self.base_frame} -> {self.ee_frame} to {csv_path}")
+        self.get_logger().info(f"Logging {self.base_frame} -> {self.ee_frame} to {self.ee_pose_csv_path}")
         self.get_logger().info(f"Logging GSV 6 channels to {self.gsv_csv_path}")
 
     def _init_gsv(self):
@@ -124,7 +135,7 @@ class RecordAndRunURP(Node):
                 stamp = trans.header.stamp.sec + trans.header.stamp.nanosec * 1e-9
                 t = trans.transform.translation
                 q = trans.transform.rotation
-                self.writer.writerow([f"{stamp:.6f}", t.x, t.y, t.z, q.x, q.y, q.z, q.w])
+                self.ee_pose_writer.writerow([f"{stamp:.6f}", t.x, t.y, t.z, q.x, q.y, q.z, q.w])
             except TransformException as ex:
                 self.get_logger().warn(
                     f"Waiting for TF ({self.base_frame} -> {self.ee_frame}): {ex}",
@@ -267,8 +278,8 @@ class RecordAndRunURP(Node):
                     pass
                 self._gsv_dev = None
 
-        self.csv_file.flush()
-        self.csv_file.close()
+        self.ee_pose_csv_file.flush()
+        self.ee_pose_csv_file.close()
 
         self.gsv_csv_file.flush()
         self.gsv_csv_file.close()
@@ -298,6 +309,51 @@ def main():
         node.destroy_node()
         rclpy.shutdown()
 
+    return node.timestamp
+
+
+
+
+def data_process(timestamp: str = "0", base_dir: str | Path = ".") -> None:
+    base_dir = Path(__file__).resolve().parent.parent
+    out_dir = Path(base_dir) / "output"
+    gsv_path = out_dir / f"gsv_six_axis_{timestamp}.csv"
+    ee_path = out_dir / f"ee_pose_log_{timestamp}.csv"
+    gsv_out = out_dir / f"gsv_six_axis_processed_{timestamp}.csv"
+    ee_out = out_dir / f"ee_pose_log_processed_{timestamp}.csv"
+
+    print(f"Working dir: {Path.cwd()}")
+    print(f"Reading:\n  {gsv_path.resolve()}\n  {ee_path.resolve()}")
+
+    if not gsv_path.exists():
+        raise FileNotFoundError(f"Missing GSV file: {gsv_path.resolve()}")
+    if not ee_path.exists():
+        raise FileNotFoundError(f"Missing EE pose file: {ee_path.resolve()}")
+
+    df_gsv = pd.read_csv(gsv_path)
+    df_ee = pd.read_csv(ee_path)
+
+    if df_gsv.empty:
+        raise ValueError(f"{gsv_path} is empty.")
+    if df_ee.empty:
+        raise ValueError(f"{ee_path} is empty.")
+
+    # Ensure numeric types before math
+    df_gsv["host_time_sec"] = pd.to_numeric(df_gsv["host_time_sec"], errors="raise")
+    df_ee["stamp_sec"] = pd.to_numeric(df_ee["stamp_sec"], errors="raise")
+    for col in ("x", "y", "z"):
+        df_ee[col] = pd.to_numeric(df_ee[col], errors="raise") * 1000.0  # m -> mm
+
+    # Shift starting time to 0 for both datasets
+    df_gsv["host_time_sec"] = df_gsv["host_time_sec"] - df_gsv["host_time_sec"].iloc[0]
+    df_ee["stamp_sec"] = df_ee["stamp_sec"] - df_ee["stamp_sec"].iloc[0]
+
+    # Save processed DataFrames back to CSV without the pandas index
+    df_gsv.to_csv(gsv_out, index=False)
+    df_ee.to_csv(ee_out, index=False)
+    print(f"Saved processed files to:\n  {gsv_out.resolve()}\n  {ee_out.resolve()}")
+
 
 if __name__ == "__main__":
-    main()
+    timestamp = main()
+    data_process(timestamp)
