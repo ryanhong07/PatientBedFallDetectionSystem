@@ -12,7 +12,7 @@ ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur10e robot_ip:=172.16
 ```
 ```
 # test saved program on pendant
-ros2 service call /dashboard_client/load_program ur_dashboard_msgs/srv/Load "filename: MRBE_team_project/ext_ctrl.urp" ``
+ros2 service call /dashboard_client/load_program ur_dashboard_msgs/srv/Load "filename: MRBE_team_project/push.urp" ``
 ros2 service call /dashboard_client/play std_srvs/srv/Trigger {}
 
 #stop services; for when program runs infinitely
@@ -51,7 +51,8 @@ ros2 action send_goal /scaled_joint_trajectory_controller/follow_joint_trajector
 ```
 ros2 launch ur_calibration calibration_correction.launch.py robot_ip:=172.16.15.9 target_filename:="${HOME}/my_robot_calibration.yaml"
 
-# current home pose
+# !DEPRECATED, DONT USE !
+current home pose
 home:
     positions: [3.1416 -2.3562 2.3562 0.0000 1.5708 1.5708]
 
@@ -62,6 +63,7 @@ joints:
     - wrist_1_joint: 0.0000
     - wrist_2_joint: 1.5708
     - wrist_3_joint: 1.5708
+# !DEPRECATED, DONT USE !
 ```
 
 ## read only broadcasters

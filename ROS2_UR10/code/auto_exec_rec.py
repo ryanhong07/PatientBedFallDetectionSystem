@@ -1,8 +1,6 @@
 """
 Have to manually CTRL+C to stop the program, then the CSV file will be saved.
 """
-
-
 import csv
 import sys
 import threading
@@ -14,7 +12,6 @@ from rclpy.node import Node
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from ur_dashboard_msgs.srv import IsProgramRunning, Load
-
 
 class RecordAndRunURP(Node):
     def __init__(
@@ -210,4 +207,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()

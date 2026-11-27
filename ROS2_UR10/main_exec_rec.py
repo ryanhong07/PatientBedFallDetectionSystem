@@ -17,7 +17,7 @@ from rclpy.node import Node
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from ur_dashboard_msgs.srv import IsProgramRunning, Load
-
+from pathlib import Path
 
 class RecordAndRunURP(Node):
     def __init__(
@@ -25,7 +25,7 @@ class RecordAndRunURP(Node):
         urp_filename: str = "MRBE_team_project/push.urp",
         gsv_port: str = "/dev/ttyACM0",
         gsv_baudrate: int = 230400,
-        output_dir: str = "./output",
+        output_dir: str = "./ROS2_UR10/output",
         rate_hz: float = 50.0,
         base_frame: str = "base_link",
         ee_frame: str = "tool0",
@@ -56,7 +56,7 @@ class RecordAndRunURP(Node):
 
         os.makedirs(self.output_dir, exist_ok=True)
         stamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.timestamp = self.stamp
+        self.timestamp = stamp_str
 
         # UR EE pose CSV setup
         self.ee_pose_csv_path = os.path.join(
@@ -316,11 +316,11 @@ def main():
 
 def data_process(timestamp: str = "0", base_dir: str | Path = ".") -> None:
     base_dir = Path(__file__).resolve().parent.parent
-    out_dir = Path(base_dir) / "output"
+    out_dir = base_dir / "ROS2_UR10" / "output"
     gsv_path = out_dir / f"gsv_six_axis_{timestamp}.csv"
-    ee_path = out_dir / f"ee_pose_log_{timestamp}.csv"
+    ee_path = out_dir / f"ee_pose_{timestamp}.csv"
     gsv_out = out_dir / f"gsv_six_axis_processed_{timestamp}.csv"
-    ee_out = out_dir / f"ee_pose_log_processed_{timestamp}.csv"
+    ee_out = out_dir / f"ee_pose_processed_{timestamp}.csv"
 
     print(f"Working dir: {Path.cwd()}")
     print(f"Reading:\n  {gsv_path.resolve()}\n  {ee_path.resolve()}")

@@ -19,7 +19,7 @@ newgrp dialout
 source /opt/ros/humble/setup.bash  
 
 # execute
-python3 ROS2_UR10/main_exec_rec.py
+python3 $HOME/PatientBedFallDetectionSystem/ROS2_UR10/main_exec_rec.py
 ```
 
 #
