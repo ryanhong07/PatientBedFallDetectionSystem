@@ -10,19 +10,22 @@ Run the following in a tmux terminal
 ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur10e robot_ip:=172.16.15.9 kinematics_params_file:="${HOME}/my_robot_calibration.yaml" headless_mode:=true launch_rviz:=false
 ```
 
-Then open a split terminal and run the following code in the it in the respective directory
+Connect the wire for the FT sensor into your PC. Then, split open another terminal and run the following code in the it in the respective directory
 
 ```
 #enable ports first and source ROS2
 cd $HOME/PatientBedFallDetectionSystem/ROS2_UR10
 newgrp dialout
 source /opt/ros/humble/setup.bash  
+```
 
-# execute
+
+Lastly, execute execute and record data with:
+```
 python3 $HOME/PatientBedFallDetectionSystem/ROS2_UR10/main_exec_rec.py
 ```
 
-#
+recorded data will then be saved under `/ROS2_UR10/output`
 
 ## Links
 [Foxglove](https://github.com/AD-EYE/foxglove-opensource)

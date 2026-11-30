@@ -22,7 +22,7 @@ from pathlib import Path
 class RecordAndRunURP(Node):
     def __init__(
         self,
-        urp_filename: str = "MRBE_team_project/push.urp",
+        urp_filename: str = "MRBE_team_project/force.urp",
         gsv_port: str = "/dev/ttyACM0",
         gsv_baudrate: int = 230400,
         output_dir: str = "./ROS2_UR10/output",
