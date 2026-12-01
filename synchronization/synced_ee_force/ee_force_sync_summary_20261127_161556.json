@@ -1,7 +1,7 @@
 {
   "trial": "20261127_161556",
   "pose_cleaning": {
-    "source_file": "recordings\\force_recordings\\ee_pose_processed_20261127_161556.csv",
+    "source_file": "recordings/force_recordings/ee_pose_processed_20261127_161556.csv",
     "raw_rows": 707,
     "cleaned_rows": 269,
     "duplicates_removed": 438,
@@ -11,7 +11,7 @@
     "x_range_mm": 799.156
   },
   "force_cleaning": {
-    "source_file": "recordings\\force_recordings\\gsv_six_axis_processed_20261127_161556.csv",
+    "source_file": "recordings/force_recordings/gsv_six_axis_processed_20261127_161556.csv",
     "raw_rows": 746659,
     "cleaned_rows": 492,
     "stale_rows_removed": 746167,
@@ -50,11 +50,11 @@
     "ch6": -0.1396
   },
   "outputs": {
-    "pose_cleaned_csv": "synchronization\\synced_ee_force\\ee_pose_cleaned_20261127_161556.csv",
-    "force_cleaned_csv": "synchronization\\synced_ee_force\\gsv_six_axis_cleaned_20261127_161556.csv",
-    "synced_csv": "synchronization\\synced_ee_force\\ee_force_synced_20261127_161556.csv",
-    "plot_svg": "synchronization\\synced_ee_force\\ee_force_analysis_20261127_161556.svg",
-    "plot_png": "synchronization\\synced_ee_force\\ee_force_trial20261127_161556_sync.png",
-    "plot_png_image_copy": "image\\ee_force_trial20261127_161556_sync.png"
+    "pose_cleaned_csv": "synchronization/synced_ee_force/ee_pose_cleaned_20261127_161556.csv",
+    "force_cleaned_csv": "synchronization/synced_ee_force/gsv_six_axis_cleaned_20261127_161556.csv",
+    "synced_csv": "synchronization/synced_ee_force/ee_force_synced_20261127_161556.csv",
+    "plot_svg": "synchronization/synced_ee_force/ee_force_analysis_20261127_161556.svg",
+    "plot_png": "synchronization/synced_ee_force/ee_force_trial20261127_161556_sync.png",
+    "plot_png_image_copy": "image/ee_force_trial20261127_161556_sync.png"
   }
 }

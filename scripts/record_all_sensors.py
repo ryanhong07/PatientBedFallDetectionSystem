@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -301,7 +301,7 @@ class EEPoseRecorder:
 
         self._node = Node("record_all_ee_pose")
         self._tf_buffer = Buffer()
-        self._tf_listener = TransformListener(self._tf_buffer, self._node, spin_thread=True)
+        self._tf_listener = TransformListener(self._tf_buffer, self._node, spin_thread=False)
 
         self._executor = SingleThreadedExecutor()
         self._executor.add_node(self._node)
@@ -349,6 +349,66 @@ class EEPoseRecorder:
                 self._stop_event.wait(sleep_time)
             else:
                 next_tick = time.monotonic()
+
+    def _call_service_sync(self, client, request, srv_name: str, timeout_sec: float = 8.0):
+        if not client.wait_for_service(timeout_sec=timeout_sec):
+            raise RuntimeError(f"Service {srv_name} not available after {timeout_sec}s")
+        future = client.call_async(request)
+        deadline = time.monotonic() + timeout_sec
+        while not future.done() and time.monotonic() < deadline and not self._stop_event.is_set():
+            time.sleep(0.02)
+        if not future.done() or future.result() is None:
+            raise RuntimeError(f"Service call to {srv_name} timed out")
+        return future.result()
+
+    def trigger_urp_async(self, urp_filename: str, delay_s: float = 1.0, on_started=None) -> None:
+        """Load and play a URP program in a background thread after delay_s baseline."""
+        if not self.active or self._node is None:
+            print("[UR10e Robot] Skipping auto-run (ROS 2 pose node not active).")
+            return
+
+        def _worker():
+            try:
+                from std_srvs.srv import Trigger
+                from ur_dashboard_msgs.srv import Load
+            except ImportError as exc:
+                print(f"\n[UR10e Robot] Dashboard service messages not available: {exc}")
+                return
+
+            if delay_s > 0:
+                self._stop_event.wait(delay_s)
+            if self._stop_event.is_set():
+                return
+
+            try:
+                connect_cli = self._node.create_client(Trigger, "/dashboard_client/connect")
+                load_cli = self._node.create_client(Load, "/dashboard_client/load_program")
+                play_cli = self._node.create_client(Trigger, "/dashboard_client/play")
+
+                load_req = Load.Request()
+                load_req.filename = urp_filename
+                load_res = self._call_service_sync(load_cli, load_req, "/dashboard_client/load_program")
+                if not load_res.success and "connected" in (load_res.answer or "").lower():
+                    print("\n[UR10e Robot] Reconnecting dashboard client...")
+                    self._call_service_sync(connect_cli, Trigger.Request(), "/dashboard_client/connect")
+                    load_res = self._call_service_sync(load_cli, load_req, "/dashboard_client/load_program")
+
+                if not load_res.success:
+                    print(f"\n[UR10e Robot] Failed to load '{urp_filename}': {load_res.answer}")
+                    return
+
+                play_res = self._call_service_sync(play_cli, Trigger.Request(), "/dashboard_client/play")
+                if not play_res.success:
+                    print(f"\n[UR10e Robot] Failed to play '{urp_filename}': {play_res.message}")
+                    return
+
+                print(f"\n>>> [UR10e ROBOT] Started '{urp_filename}' ({play_res.message})")
+                if on_started is not None:
+                    on_started()
+            except Exception as exc:
+                print(f"\n[UR10e Robot] Auto-run error: {exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def stop(self):
         if not self.active:
@@ -524,7 +584,11 @@ def preprocess_ee_and_force(ee_raw_path: Path, gsv_raw_path: Path) -> tuple[Path
             rows = list(csv.DictReader(f))
         if rows:
             t0 = float(rows[0]["stamp_sec"])
-            ee_proc_path = ee_raw_path.with_name(ee_raw_path.name.replace("ee_pose_log_", "ee_pose_log_processed_", 1))
+            if ee_raw_path.name.startswith("ee_pose_log_"):
+                ee_proc_name = ee_raw_path.name.replace("ee_pose_log_", "ee_pose_log_processed_", 1)
+            else:
+                ee_proc_name = ee_raw_path.name.replace("ee_pose_", "ee_pose_processed_", 1)
+            ee_proc_path = ee_raw_path.with_name(ee_proc_name)
             with ee_proc_path.open("w", newline="", encoding="utf-8") as f:
                 w = csv.writer(f)
                 w.writerow(["stamp_sec", "x", "y", "z", "qx", "qy", "qz", "qw"])
@@ -569,6 +633,17 @@ def preprocess_ee_and_force(ee_raw_path: Path, gsv_raw_path: Path) -> tuple[Path
     return ee_proc_path, gsv_proc_path
 
 
+def _detect_gsv_port(fallback: str = "/dev/ttyACM0") -> str:
+    """Auto-detect ME-Messsysteme GSV-8 serial port via /dev/serial/by-id/."""
+    by_id = Path("/dev/serial/by-id")
+    if by_id.is_dir():
+        for p in sorted(by_id.iterdir()):
+            name = p.name.lower()
+            if "gsv" in name or "me-messsysteme" in name:
+                return str(p)
+    return fallback
+
+
 # ---------------------------------------------------------------------------
 # CLI & Main Loop
 # ---------------------------------------------------------------------------
@@ -578,7 +653,8 @@ def parse_args():
         description="Simultaneously record Radar + Pressure Mat + UR10e EE Pose + GSV 6-Axis Force."
     )
     parser.add_argument("-t", "--tag", type=str, default="trial", help="Trial name/tag (default: trial)")
-    parser.add_argument("-n", "--nframes", type=int, default=0, help="Radar frame limit (0 = until 'q' or Ctrl+C)")
+    parser.add_argument("-d", "--duration", type=float, default=10.0, help="Auto-stop recording duration in seconds (default: 10.0; 0 = run until 'q' or Ctrl+C)")
+    parser.add_argument("-n", "--nframes", type=int, default=0, help="Radar frame limit (0 = unlimited)")
     parser.add_argument("-f", "--frate", type=float, default=20.0, help="Radar frame rate in Hz (default: 20.0)")
     parser.add_argument("--max-range", type=float, default=3.84, help="Radar max range in meters (default: 3.84)")
     parser.add_argument("--range-res", type=float, default=0.06, help="Radar range resolution in meters (default: 0.06)")
@@ -586,20 +662,44 @@ def parse_args():
     parser.add_argument("--speed-res", type=float, default=0.125, help="Radar speed resolution in m/s (default: 0.125)")
     parser.add_argument("--ceiling-height", type=float, default=2.5, help="Radar height above floor in m (default: 2.5)")
 
-    # Output directories (matching existing project structure)
-    parser.add_argument("--radar-dir", type=Path, default=RADAR_REC_DIR)
-    parser.add_argument("--mat-dir", type=Path, default=PRESSURE_REC_DIR)
-    parser.add_argument("--force-dir", type=Path, default=FORCE_REC_DIR)
+    # Output directories (per-trial folder by default: recordings/<YYYYMMDD_HHMMSS>/{radar,mat,force,dummy}/)
+    parser.add_argument(
+        "--trial-dir",
+        type=Path,
+        default=None,
+        help="Per-trial root directory (default: recordings/<YYYYMMDD_HHMMSS>)",
+    )
+    parser.add_argument("--radar-dir", type=Path, default=None, help="Override radar output directory")
+    parser.add_argument("--mat-dir", type=Path, default=None, help="Override pressure mat output directory")
+    parser.add_argument("--force-dir", type=Path, default=None, help="Override EE pose & force output directory")
 
     # UR10e & GSV options
-    parser.add_argument("--gsv-port", type=str, default="/dev/ttyACM0", help="GSV-86 serial port (default: /dev/ttyACM0)")
+    parser.add_argument(
+        "--gsv-port",
+        type=str,
+        default=None,
+        help="GSV-86 serial port (default: auto-detect *GSV* in /dev/serial/by-id/, fallback /dev/ttyACM0)",
+    )
     parser.add_argument("--gsv-baudrate", type=int, default=230400, help="GSV-86 baudrate (default: 230400)")
     parser.add_argument("--pose-rate-hz", type=float, default=50.0, help="UR10e TF logging rate in Hz (default: 50.0)")
     parser.add_argument("--base-frame", type=str, default="base_link", help="ROS 2 base frame (default: base_link)")
     parser.add_argument("--ee-frame", type=str, default="tool0", help="ROS 2 end-effector frame (default: tool0)")
     parser.add_argument("--keep-gsv-duplicates", action="store_true", help="Log all raw GSV polls instead of only new updates")
 
-    # Sensor toggles
+    # Sensor & robot execution toggles
+    parser.add_argument(
+        "--urp",
+        type=str,
+        default="MRBE_team_project/force.urp",
+        help="UR10e program to auto-load and play on startup (default: MRBE_team_project/force.urp)",
+    )
+    parser.add_argument(
+        "--baseline-s",
+        type=float,
+        default=1.0,
+        help="Resting baseline seconds to record before starting the robot push (default: 1.0)",
+    )
+    parser.add_argument("--no-robot-run", action="store_true", help="Record only — do not auto-play the UR10e program")
     parser.add_argument("--no-pressure", action="store_true", help="Disable pressure mat recording")
     parser.add_argument("--no-pose", action="store_true", help="Disable UR10e ROS 2 pose recording")
     parser.add_argument("--no-force", action="store_true", help="Disable GSV-86 force sensor recording")
@@ -621,27 +721,44 @@ def main():
         create_dict_from_sequence,
     )
 
-    radar_dir = args.radar_dir if args.radar_dir.is_absolute() else (PROJECT_ROOT / args.radar_dir)
-    mat_dir = args.mat_dir if args.mat_dir.is_absolute() else (PROJECT_ROOT / args.mat_dir)
-    force_dir = args.force_dir if args.force_dir.is_absolute() else (PROJECT_ROOT / args.force_dir)
+    start_dt = datetime.datetime.now(datetime.timezone.utc)
+    local_ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp_str = local_ts
+    base_name = f"{timestamp_str}_{args.tag}"
+
+    if args.trial_dir is not None:
+        trial_dir = args.trial_dir if args.trial_dir.is_absolute() else (PROJECT_ROOT / args.trial_dir)
+    else:
+        trial_dir = PROJECT_ROOT / "recordings" / local_ts
+
+    radar_dir = (args.radar_dir if args.radar_dir.is_absolute() else (PROJECT_ROOT / args.radar_dir)) if args.radar_dir else (trial_dir / "radar")
+    mat_dir = (args.mat_dir if args.mat_dir.is_absolute() else (PROJECT_ROOT / args.mat_dir)) if args.mat_dir else (trial_dir / "mat")
+    force_dir = (args.force_dir if args.force_dir.is_absolute() else (PROJECT_ROOT / args.force_dir)) if args.force_dir else (trial_dir / "force")
+    dummy_dir = trial_dir / "dummy"
+
     radar_dir.mkdir(parents=True, exist_ok=True)
     mat_dir.mkdir(parents=True, exist_ok=True)
     force_dir.mkdir(parents=True, exist_ok=True)
-
-    start_dt = datetime.datetime.now(datetime.timezone.utc)
-    timestamp_str = start_dt.strftime("%Y%m%d_%H%M%S")
-    base_name = f"{timestamp_str}_{args.tag}"
+    dummy_dir.mkdir(parents=True, exist_ok=True)
 
     npz_path = radar_dir / f"{base_name}.npz"
     json_path = radar_dir / f"{base_name}_meta.json"
-    ee_raw_path = force_dir / f"ee_pose_log_{base_name}.csv"
-    gsv_raw_path = force_dir / f"gsv_six_axis_{base_name}.csv"
+    ee_raw_path = force_dir / f"ee_pose_{timestamp_str}.csv"
+    gsv_raw_path = force_dir / f"gsv_six_axis_{timestamp_str}.csv"
+
+    gsv_port = args.gsv_port or _detect_gsv_port()
+    args.gsv_port = gsv_port
+    gsv_excluded = {gsv_port}
+    try:
+        gsv_excluded.add(str(Path(gsv_port).resolve()))
+    except Exception:
+        pass
 
     # Prepare Pressure Mat bridge (exclude GSV port so direct serial never collides with GSV-86)
     pressure_bridge = PressureMatSyncBridge(
         enabled=not args.no_pressure,
         rec_dir=mat_dir,
-        exclude_ports={args.gsv_port},
+        exclude_ports=gsv_excluded,
     )
     pressure_bridge.start_direct_serial_if_needed()
 
@@ -730,10 +847,33 @@ def main():
         pose_rec.start(t0_perf)
         force_rec.start(t0_perf)
 
+        # Auto-load & play UR10e program after resting baseline (non-blocking)
+        if not args.no_robot_run and pose_rec.active:
+            def _on_robot_started():
+                ev_utc = time.time()
+                ev_perf = time.perf_counter() - t0_perf
+                pressure_bridge.mark_event("ROBOT_PLAY")
+                events.append({
+                    "label": "ROBOT_PLAY",
+                    "key": "auto",
+                    "frame_idx": frame_idx,
+                    "timestamp_utc_s": ev_utc,
+                    "timestamp_iso": datetime.datetime.fromtimestamp(
+                        ev_utc, tz=datetime.timezone.utc
+                    ).isoformat(),
+                    "elapsed_s": round(ev_perf, 6),
+                })
+
+            print(f">>> [UR10e ROBOT] Will auto-play '{args.urp}' after {args.baseline_s:.1f}s resting baseline...")
+            pose_rec.trigger_urp_async(args.urp, delay_s=args.baseline_s, on_started=_on_robot_started)
+
         poller = TerminalKeyPoller()
 
         try:
             while True:
+                if args.duration > 0 and (time.perf_counter() - t0_perf) >= args.duration:
+                    print(f"\nReached recording duration ({args.duration:.1f}s) -> stopping all sensors...")
+                    break
                 if args.nframes > 0 and frame_idx >= args.nframes:
                     print(f"\nReached requested frame count ({args.nframes}).")
                     break

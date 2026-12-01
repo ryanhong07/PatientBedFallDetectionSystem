@@ -107,14 +107,15 @@ def load_pressure_recording(frame_csv_path: str, imu_csv_path: Optional[str] = N
                 if lbl:
                     marked_events.append({"frame_idx": f_idx, "label": lbl})
 
-    # Lower-envelope de-jittering of serial batch arrivals
+    # De-jitter serial batch arrivals using linear fit across batch-end frames
     idx = np.arange(n_frames, dtype=np.float64)
     batch_ends = np.where(np.diff(ts_utc) > 0.08)[0]
     if len(batch_ends) >= 3:
-        dt_s, _ = np.polyfit(batch_ends, ts_utc[batch_ends], 1)
+        dt_s, t0_utc_s = np.polyfit(batch_ends, ts_utc[batch_ends], 1)
+        dt_s, t0_utc_s = float(dt_s), float(t0_utc_s)
     else:
         dt_s = float((ts_utc[-1] - ts_utc[0]) / max(n_frames - 1, 1))
-    t0_utc_s = float(np.min(ts_utc - idx * dt_s))
+        t0_utc_s = float(ts_utc[0])
     time_s = idx * dt_s
     raw_timestamps_s = ts_utc - ts_utc[0]
 

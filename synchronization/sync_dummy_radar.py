@@ -312,13 +312,14 @@ def main():
     p.add_argument("--csv-sep", default=None)
     p.add_argument("--csv-decimal", default=None)
     p.add_argument("--csv-time-scale", type=float, default=1.0, help="CSV only: 1e-3 if time is in ms")
+    p.add_argument("--trial-dir", default=None, help="per-trial recording directory (e.g. recordings/20261127_161556); auto-discovers radar/, mat/, dummy/ and defaults output to synchronization/<trial_id>/")
     p.add_argument("--offset", type=float, default=None, help="skip estimation, use this radar-dummy offset [s]")
     p.add_argument("--pressure-offset", type=float, default=None, help="skip estimation, use this radar-pressure offset [s]")
     p.add_argument("--dummy-tap-s", type=float, default=None, help="manual time of sync tap in CrashSoft time [s]")
     p.add_argument("--search-s", type=float, default=1.0, help="+/- search window around coarse offset [s]")
     p.add_argument("--rmin", type=float, default=0.3, help="radar: min range for motion energy [m]")
     p.add_argument("--rmax", type=float, default=None, help="radar: max range for motion energy [m]")
-    p.add_argument("-o", "--outdir", default="synchronization/synced_recordings", help="directory to save *_synced.npz, *_sync.json, and *_sync.png (default: synchronization/synced_recordings/)")
+    p.add_argument("-o", "--outdir", default=None, help="directory to save *_synced.npz, *_sync.json, and *_sync.png (default: synchronization/<trial_id>/ when --trial-dir is set, else synchronization/synced_recordings/)")
     p.add_argument(
         "--time-ref",
         choices=["dummy", "radar"],
@@ -334,8 +335,24 @@ def main():
     p.add_argument("--no-show", action="store_true", help="save plot to file without opening interactive window")
     args = p.parse_args()
 
+    trial_dir = None
+    if args.trial_dir:
+        trial_dir = Path(args.trial_dir)
+        if not trial_dir.is_absolute():
+            trial_dir = PROJECT_ROOT / trial_dir
+        if not trial_dir.exists():
+            raise FileNotFoundError(f"Trial directory not found: {trial_dir}")
+        if args.outdir is None:
+            args.outdir = str(PROJECT_ROOT / "synchronization" / trial_dir.name)
+    elif args.outdir is None:
+        args.outdir = "synchronization/synced_recordings"
+
+    radar_search_dir = (
+        (trial_dir / "radar") if (trial_dir and (trial_dir / "radar").is_dir())
+        else (trial_dir if trial_dir else (PROJECT_ROOT / "recordings" / "radar_recordings"))
+    )
     radar_candidates = sorted([
-        f for f in glob.glob(os.path.join(str(PROJECT_ROOT / "recordings" / "radar_recordings"), "*.npz"))
+        f for f in glob.glob(os.path.join(str(radar_search_dir), "*.npz"))
         if not f.endswith("_synced.npz")
     ])
     if args.radar:
@@ -343,11 +360,11 @@ def main():
         if not os.path.exists(radar_path):
             if os.path.exists(os.path.join(PROJECT_ROOT, radar_path)):
                 radar_path = str(PROJECT_ROOT / radar_path)
-            elif os.path.exists(os.path.join(PROJECT_ROOT, "recordings", "radar_recordings", radar_path)):
-                radar_path = str(PROJECT_ROOT / "recordings" / "radar_recordings" / radar_path)
+            elif os.path.exists(os.path.join(str(radar_search_dir), radar_path)):
+                radar_path = str(radar_search_dir / radar_path)
     else:
         if not radar_candidates:
-            raise FileNotFoundError("No raw radar trial .npz files found in recordings/radar_recordings/")
+            raise FileNotFoundError(f"No raw radar trial .npz files found in {radar_search_dir}")
         radar_path = radar_candidates[-1]
 
     radar, meta = load_radar(radar_path)
@@ -374,7 +391,10 @@ def main():
                 convert_excel_to_csv(dummy_path, csv_equiv)
             dummy_path = csv_equiv
     else:
-        dummy_dir = str(PROJECT_ROOT / "recordings" / "dummy_recording")
+        dummy_dir = str(
+            (trial_dir / "dummy") if (trial_dir and (trial_dir / "dummy").is_dir())
+            else (trial_dir if trial_dir else (PROJECT_ROOT / "recordings" / "dummy_recording"))
+        )
         for xls_f in sorted(glob.glob(os.path.join(dummy_dir, "*.xls*"))):
             if xls_f.lower().endswith((".xls", ".xlsx")):
                 csv_equiv = os.path.splitext(xls_f)[0] + ".csv"
@@ -386,7 +406,7 @@ def main():
             if not os.path.isdir(f)
         ])
         if not dummy_candidates:
-            raise FileNotFoundError("No dummy .csv recording files found in recordings/dummy_recording/")
+            raise FileNotFoundError(f"No dummy .csv recording files found in {dummy_dir}")
         dummy_path = dummy_candidates[-1]
 
     dummy = load_crashsoft(dummy_path, channel_filter=args.channels, sep=args.csv_sep,
@@ -408,10 +428,20 @@ def main():
                     pressure_path = str(PROJECT_ROOT / pressure_path)
                 elif os.path.exists(os.path.join(PROJECT_ROOT, "recordings", "mat_recordings", pressure_path)):
                     pressure_path = str(PROJECT_ROOT / "recordings" / "mat_recordings" / pressure_path)
+        elif trial_dir is not None:
+            mat_search_dir = (trial_dir / "mat") if (trial_dir / "mat").is_dir() else trial_dir
+            mat_cands = sorted([
+                f for f in glob.glob(os.path.join(str(mat_search_dir), "bed_recording_*.csv"))
+                if not f.endswith("_imu.csv")
+            ])
+            if mat_cands:
+                pressure_path = mat_cands[-1]
         elif linked_p_meta.get("frame_csv"):
             cand_p = linked_p_meta["frame_csv"]
             if os.path.exists(cand_p):
                 pressure_path = cand_p
+            elif os.path.exists(os.path.join(PROJECT_ROOT, cand_p)):
+                pressure_path = str(PROJECT_ROOT / cand_p)
             else:
                 relocated_p = PROJECT_ROOT / "recordings" / "mat_recordings" / os.path.basename(cand_p)
                 if relocated_p.exists():
@@ -825,7 +855,7 @@ def main():
     png_suffix = "_sync_no_delay.png" if args.no_delay_comp else "_sync.png"
     out_png = base + png_suffix
     plt.savefig(out_png, dpi=150)
-    img_dir = PROJECT_ROOT / "image"
+    img_dir = (PROJECT_ROOT / "Image") if (PROJECT_ROOT / "Image").exists() else (PROJECT_ROOT / "image")
     img_dir.mkdir(parents=True, exist_ok=True)
     img_copy = img_dir / os.path.basename(out_png)
     plt.savefig(img_copy, dpi=150)

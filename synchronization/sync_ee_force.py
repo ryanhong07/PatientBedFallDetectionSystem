@@ -614,9 +614,15 @@ $g.Dispose(); $bmp.Dispose()
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Clean, filter, correlate, plot, and sync EE pose + 6-axis force data.")
-    parser.add_argument("--trial", type=str, default="0", help="Trial ID or timestamp_tag suffix (default: 0)")
-    parser.add_argument("--input-dir", type=Path, default=Path("recordings/force_recordings"))
-    parser.add_argument("--output-dir", type=Path, default=Path("synchronization/synced_ee_force"))
+    parser.add_argument(
+        "--trial-dir",
+        type=Path,
+        default=None,
+        help="Per-trial recording directory (e.g. recordings/20261127_161556); auto-discovers force/ and defaults output to synchronization/<trial_id>/",
+    )
+    parser.add_argument("--trial", type=str, default=None, help="Trial ID or timestamp_tag suffix (default: 0, or trial-dir name)")
+    parser.add_argument("--input-dir", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--rate-hz", type=float, default=50.0, help="Uniform synced grid rate in Hz (default: 50)")
     parser.add_argument(
         "--cutoff-hz",
@@ -633,12 +639,34 @@ def main() -> None:
     parser.add_argument("--no-show", action="store_true", help="Save plot without opening interactive window")
     args = parser.parse_args()
 
-    pose_candidates = [
-        args.input_dir / f"ee_pose_log_processed_{args.trial}.csv",
-        args.input_dir / f"ee_pose_processed_{args.trial}.csv",
-    ]
-    pose_path = next((p for p in pose_candidates if p.exists()), pose_candidates[0])
-    force_path = args.input_dir / f"gsv_six_axis_processed_{args.trial}.csv"
+    project_root = Path(__file__).resolve().parent.parent
+    if args.trial_dir is not None:
+        t_dir = args.trial_dir if args.trial_dir.is_absolute() else (project_root / args.trial_dir)
+        if not t_dir.exists():
+            raise FileNotFoundError(f"Trial directory not found: {t_dir}")
+        input_dir = args.input_dir or ((t_dir / "force") if (t_dir / "force").is_dir() else t_dir)
+        output_dir = args.output_dir or (project_root / "synchronization" / t_dir.name)
+        trial_id = args.trial or t_dir.name
+        pose_cands = sorted(input_dir.glob("ee_pose*processed*.csv"))
+        force_cands = sorted(input_dir.glob("gsv_six_axis*processed*.csv"))
+        if not pose_cands or not force_cands:
+            raise FileNotFoundError(f"Missing processed EE pose or GSV force CSV in {input_dir}")
+        pose_path = pose_cands[-1]
+        force_path = force_cands[-1]
+    else:
+        trial_id = args.trial or "0"
+        input_dir = args.input_dir or Path("recordings/force_recordings")
+        output_dir = args.output_dir or Path("synchronization/synced_ee_force")
+        pose_candidates = [
+            input_dir / f"ee_pose_log_processed_{trial_id}.csv",
+            input_dir / f"ee_pose_processed_{trial_id}.csv",
+        ]
+        pose_path = next((p for p in pose_candidates if p.exists()), pose_candidates[0])
+        force_path = input_dir / f"gsv_six_axis_processed_{trial_id}.csv"
+
+    args.trial = trial_id
+    args.input_dir = input_dir
+    args.output_dir = output_dir
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Clean both datasets
@@ -722,7 +750,7 @@ def main() -> None:
 
     img_copy_path = None
     if png_ok:
-        img_dir = Path("image")
+        img_dir = (project_root / "Image") if (project_root / "Image").exists() else (project_root / "image")
         img_dir.mkdir(parents=True, exist_ok=True)
         img_copy_path = img_dir / png_name
         shutil.copy2(png_path, img_copy_path)
