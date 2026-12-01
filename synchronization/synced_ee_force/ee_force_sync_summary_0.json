@@ -1,0 +1,60 @@
+{
+  "trial": "0",
+  "pose_cleaning": {
+    "source_file": "recordings\\force_recordings\\ee_pose_log_processed_0.csv",
+    "raw_rows": 288,
+    "cleaned_rows": 107,
+    "duplicates_removed": 181,
+    "duration_s": 6.275988,
+    "median_dt_s": 0.051975,
+    "effective_rate_hz": 19.24,
+    "x_range_mm": 499.711
+  },
+  "force_cleaning": {
+    "source_file": "recordings\\force_recordings\\gsv_six_axis_processed_0.csv",
+    "raw_rows": 266268,
+    "cleaned_rows": 202,
+    "stale_rows_removed": 266066,
+    "compression_ratio": 1318.2,
+    "duration_s": 6.395763,
+    "median_dt_s": 0.025251,
+    "effective_rate_hz": 39.6,
+    "baseline_window_s": 0.5,
+    "resting_baseline": {
+      "ch1": -0.123004,
+      "ch2": -0.04607,
+      "ch3": -0.515736,
+      "ch4": 0.005441,
+      "ch5": 0.00662,
+      "ch6": 0.00098
+    }
+  },
+  "filter": {
+    "type": "zero-phase 2nd-order Butterworth low-pass (forward-backward)",
+    "cutoff_hz": 2.5,
+    "sample_rate_hz": 50.0
+  },
+  "sync": {
+    "rate_hz": 50.0,
+    "applied_lag_s": 0.0,
+    "overlap_start_s": 0.0,
+    "overlap_end_s": 6.275987863540649,
+    "synced_rows": 314
+  },
+  "zero_lag_pearson_r_x_vs_filtered_ch": {
+    "ch1": 0.0855,
+    "ch2": 0.3529,
+    "ch3": -0.2732,
+    "ch4": 0.2424,
+    "ch5": 0.1461,
+    "ch6": -0.2816
+  },
+  "outputs": {
+    "pose_cleaned_csv": "synchronization\\synced_ee_force\\ee_pose_cleaned_0.csv",
+    "force_cleaned_csv": "synchronization\\synced_ee_force\\gsv_six_axis_cleaned_0.csv",
+    "synced_csv": "synchronization\\synced_ee_force\\ee_force_synced_0.csv",
+    "plot_svg": "synchronization\\synced_ee_force\\ee_force_analysis_0.svg",
+    "plot_png": "synchronization\\synced_ee_force\\ee_force_trial0_sync.png",
+    "plot_png_image_copy": "image\\ee_force_trial0_sync.png"
+  }
+}
