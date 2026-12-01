@@ -339,11 +339,17 @@ def render_svg_plot(
             f'transform="rotate(-90 {ml-62} {top+panel_h/2:.1f})">{ylabel}</text>'
         )
 
-    # Panel 1: X Position
-    draw_panel_box(tops[0], "1. End-Effector Position (X Axis)", -800.0, -200.0, [-800, -650, -500, -350, -200], "X Position [mm]")
-    lines.append(f'<polyline fill="none" stroke="#1d4ed8" stroke-width="2.2" points="{polyline(x_mm, -800.0, -200.0, tops[0])}"/>')
-    lines.append(f'<line x1="{ml+14}" y1="{tops[0]+16}" x2="{ml+36}" y2="{tops[0]+16}" stroke="#1d4ed8" stroke-width="2.2"/>')
-    lines.append(f'<text x="{ml+42}" y="{tops[0]+20}" class="legend">X position [mm]</text>')
+    # Panel 1: X Position (auto-scaled Y range)
+    x_min_val, x_max_val = min(x_mm), max(x_mm)
+    x_pad = max(20.0, 0.08 * (x_max_val - x_min_val))
+    y1_lo = math.floor((x_min_val - x_pad) / 50.0) * 50.0
+    y1_hi = math.ceil((x_max_val + x_pad) / 50.0) * 50.0
+    y1_step = (y1_hi - y1_lo) / 4.0
+    y1_ticks = [round(y1_lo + i * y1_step, 1) for i in range(5)]
+    draw_panel_box(tops[0], "1. End-Effector Position (X Axis)", y1_lo, y1_hi, y1_ticks, "X Position [mm]")
+    lines.append(f'<polyline fill="none" stroke="#1d4ed8" stroke-width="2.2" points="{polyline(x_mm, y1_lo, y1_hi, tops[0])}"/>')
+    lines.append(f'<line x1="{ml+14}" y1="{tops[0]+panel_h-18}" x2="{ml+36}" y2="{tops[0]+panel_h-18}" stroke="#1d4ed8" stroke-width="2.2"/>')
+    lines.append(f'<text x="{ml+42}" y="{tops[0]+panel_h-14}" class="legend">X position [mm]</text>')
 
     # Panel 2: Filtered Force
     f_ticks = [-f_lim, -0.5 * f_lim, 0.0, 0.5 * f_lim, f_lim]
@@ -627,7 +633,11 @@ def main() -> None:
     parser.add_argument("--no-show", action="store_true", help="Save plot without opening interactive window")
     args = parser.parse_args()
 
-    pose_path = args.input_dir / f"ee_pose_log_processed_{args.trial}.csv"
+    pose_candidates = [
+        args.input_dir / f"ee_pose_log_processed_{args.trial}.csv",
+        args.input_dir / f"ee_pose_processed_{args.trial}.csv",
+    ]
+    pose_path = next((p for p in pose_candidates if p.exists()), pose_candidates[0])
     force_path = args.input_dir / f"gsv_six_axis_processed_{args.trial}.csv"
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
