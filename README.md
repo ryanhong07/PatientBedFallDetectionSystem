@@ -1,6 +1,6 @@
 # Patient Bed Fall Detection System
 
-Standardized multi-sensor patient bed-fall testbench (**TUM MIRMI × TUM University Hospital**).
+This repository contains the software, hardware designs, and data-processing pipeline for a standardized patient bed-fall testbench developed by **TUM MIRMI** in collaboration with **TUM University Hospital**. Using a UR10e robot arm to reproduce controlled bed-exit falls with an instrumented crash-test dummy, the system captures synchronized multi-sensor data to benchmark and develop bed-fall detection algorithms.
 
 It records up to **5 synchronized data streams** during every fall trial:
 1. **Ceiling 60 GHz Radar** (Infineon BGT60TR13C, 20 Hz)
@@ -31,3 +31,47 @@ It records up to **5 synchronized data streams** during every fall trial:
 | **[`pressure_sensor/`](pressure_sensor/PlottingScriptTUM/README.md)** | BedGuard live 4×5 heatmap GUI (`oob_plotter.py`) and hardware manual. |
 | **[`hardware/`](hardware/)** | 3D CAD models for the ceiling radar case and robot/sensor flanges. |
 | **[`documents/`](documents/)** & **[`journal/`](journal/)** | Project specifications, slides, and reference papers. |
+
+---
+
+## Key Commands
+
+### 1. Start UR10e ROS 2 Driver *(Terminal 1, without `.venv`)*
+```bash
+source /opt/ros/jazzy/setup.bash
+ros2 launch ur_robot_driver ur_control.launch.py \
+  ur_type:=ur10e \
+  robot_ip:=172.16.15.9 \
+  kinematics_params_file:="$HOME/Documents/PatientBedFallDetectionSystem/ROS2_UR10/my_robot_calibration.yaml" \
+  headless_mode:=true \
+  launch_rviz:=false
+```
+
+### 2. Run a Fall Trial *(Terminal 2)*
+
+**Activate environment:**
+```bash
+source /opt/ros/jazzy/setup.bash
+source .venv/bin/activate
+```
+
+**Full 4-sensor recording + auto UR10e push (10 s auto-stop):**
+```bash
+python scripts/record_all_sensors.py
+```
+
+**Without Pressure Mat:**
+```bash
+python scripts/record_all_sensors.py --no-pressure
+```
+
+**Radar + Pressure Mat only (no robot):**
+```bash
+python scripts/record_radar_mat.py
+```
+
+### 3. Synchronize & Process Data
+*(After placing the CrashSoft dummy `.csv`/`.xls` file in `recordings/<YYYYMMDD_HHMMSS>/dummy/`)*
+```bash
+python synchronization/process_trial.py
+```
