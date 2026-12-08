@@ -14,4 +14,4 @@ pyserial>=3.5
 gsv86lib @ git+https://github.com/me-systeme/gsv86lib.git
 
 # Infineon BGT60TR13C 60 GHz Radar SDK (Linux x86_64 wheel bundled locally)
-./setup_instruction/wheels/ifxradarsdk-3.6.4+4b4a6245-py3-none-linux_x86_64.whl ; sys_platform == "linux"
+./wheels/ifxradarsdk-3.6.4+4b4a6245-py3-none-linux_x86_64.whl ; sys_platform == "linux"
