@@ -41,7 +41,14 @@ LEGACY_DIRS = {
     "force_recordings",
     "dummy_recording",
 }
-TRIAL_DIR_RE = re.compile(r"^\d{8}_\d{6}")
+TRIAL_DIR_RE = re.compile(r"^(?:Trial(\d+)_)?(\d{8}_\d{6})$", re.IGNORECASE)
+
+
+def _trial_sort_key(d: Path) -> tuple[int, str, float]:
+    m = TRIAL_DIR_RE.match(d.name)
+    if m:
+        return (1, m.group(2), d.stat().st_mtime)
+    return (0, d.name, d.stat().st_mtime)
 
 
 def find_latest_trial_dir(recordings_root: Path = RECORDINGS_ROOT) -> Path:
@@ -49,15 +56,18 @@ def find_latest_trial_dir(recordings_root: Path = RECORDINGS_ROOT) -> Path:
     if not recordings_root.exists():
         raise FileNotFoundError(f"Recordings root not found: {recordings_root}")
     candidates = sorted(
-        d for d in recordings_root.iterdir()
-        if d.is_dir() and d.name not in LEGACY_DIRS and (
-            TRIAL_DIR_RE.match(d.name)
-            or any((d / sub).is_dir() for sub in ("radar", "mat", "force", "dummy"))
-        )
+        (
+            d for d in recordings_root.iterdir()
+            if d.is_dir() and d.name not in LEGACY_DIRS and (
+                TRIAL_DIR_RE.match(d.name)
+                or any((d / sub).is_dir() for sub in ("radar", "mat", "force", "dummy"))
+            )
+        ),
+        key=_trial_sort_key,
     )
     if not candidates:
         raise FileNotFoundError(
-            f"No per-trial folders (e.g. recordings/20261127_161556/) found in {recordings_root}"
+            f"No per-trial folders (e.g. recordings/Trial1_20261208_132854/) found in {recordings_root}"
         )
     return candidates[-1]
 

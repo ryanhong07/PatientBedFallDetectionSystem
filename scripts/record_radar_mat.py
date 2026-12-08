@@ -8,6 +8,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import select
 import socket
 import sys
@@ -244,7 +245,7 @@ def parse_args():
     )
     parser.add_argument(
         "-o", "--outdir", type=str, default=None,
-        help="Per-trial directory (default: recordings/<YYYYMMDD_HHMMSS> with radar/, mat/, dummy/ subfolders)"
+        help="Per-trial directory (default: recordings/Trial<N>_<YYYYMMDD_HHMMSS> with radar/, mat/, dummy/ subfolders)"
     )
     parser.add_argument(
         "-d", "--duration", type=float, default=10.0,
@@ -311,7 +312,16 @@ def main():
         radar_dir = outdir_path
         mat_dir = PRESSURE_REC_DIR
     else:
-        trial_dir = PROJECT_ROOT / "recordings" / local_ts
+        recordings_root = PROJECT_ROOT / "recordings"
+        existing_nums = []
+        if recordings_root.is_dir():
+            for d in recordings_root.iterdir():
+                if d.is_dir():
+                    m = re.match(r"^Trial(\d+)_", d.name, re.IGNORECASE)
+                    if m:
+                        existing_nums.append(int(m.group(1)))
+        trial_num = max(existing_nums, default=0) + 1
+        trial_dir = recordings_root / f"Trial{trial_num}_{local_ts}"
         radar_dir = trial_dir / "radar"
         mat_dir = trial_dir / "mat"
         (trial_dir / "dummy").mkdir(parents=True, exist_ok=True)

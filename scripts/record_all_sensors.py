@@ -28,6 +28,7 @@ import csv
 import datetime
 import json
 import os
+import re
 import select
 import socket
 import sys
@@ -662,12 +663,18 @@ def parse_args():
     parser.add_argument("--speed-res", type=float, default=0.125, help="Radar speed resolution in m/s (default: 0.125)")
     parser.add_argument("--ceiling-height", type=float, default=2.5, help="Radar height above floor in m (default: 2.5)")
 
-    # Output directories (per-trial folder by default: recordings/<YYYYMMDD_HHMMSS>/{radar,mat,force,dummy}/)
+    # Output directories (per-trial folder by default: recordings/Trial<N>_<YYYYMMDD_HHMMSS>/{radar,mat,force,dummy}/)
     parser.add_argument(
         "--trial-dir",
         type=Path,
         default=None,
-        help="Per-trial root directory (default: recordings/<YYYYMMDD_HHMMSS>)",
+        help="Per-trial root directory (default: recordings/Trial<N>_<YYYYMMDD_HHMMSS>)",
+    )
+    parser.add_argument(
+        "--trial-num",
+        type=int,
+        default=None,
+        help="Explicit trial number N for Trial<N>_<YYYYMMDD_HHMMSS> (default: auto-increment)",
     )
     parser.add_argument("--radar-dir", type=Path, default=None, help="Override radar output directory")
     parser.add_argument("--mat-dir", type=Path, default=None, help="Override pressure mat output directory")
@@ -729,7 +736,19 @@ def main():
     if args.trial_dir is not None:
         trial_dir = args.trial_dir if args.trial_dir.is_absolute() else (PROJECT_ROOT / args.trial_dir)
     else:
-        trial_dir = PROJECT_ROOT / "recordings" / local_ts
+        recordings_root = PROJECT_ROOT / "recordings"
+        if args.trial_num is not None:
+            trial_num = args.trial_num
+        else:
+            existing_nums = []
+            if recordings_root.is_dir():
+                for d in recordings_root.iterdir():
+                    if d.is_dir():
+                        m = re.match(r"^Trial(\d+)_", d.name, re.IGNORECASE)
+                        if m:
+                            existing_nums.append(int(m.group(1)))
+            trial_num = max(existing_nums, default=0) + 1
+        trial_dir = recordings_root / f"Trial{trial_num}_{local_ts}"
 
     radar_dir = (args.radar_dir if args.radar_dir.is_absolute() else (PROJECT_ROOT / args.radar_dir)) if args.radar_dir else (trial_dir / "radar")
     mat_dir = (args.mat_dir if args.mat_dir.is_absolute() else (PROJECT_ROOT / args.mat_dir)) if args.mat_dir else (trial_dir / "mat")
