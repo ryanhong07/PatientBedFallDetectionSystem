@@ -89,6 +89,11 @@ ros2 launch ur_robot_driver ur_control.launch.py \
   headless_mode:=true \
   launch_rviz:=false
 ```
+
+or
+```
+ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur10e robot_ip:=172.16.15.9 kinematics_params_file:="${HOME}/my_robot_calibration.yaml" headless_mode:=true launch_rviz:=false
+```
 Wait until you see **`Configured and activated scaled_joint_trajectory_controller`**.
 
 ### Terminal 2 — Record All Sensors & Auto-Run the Robot Push *(ROS 2 + `.venv`)*
