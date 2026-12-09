@@ -324,7 +324,9 @@ def main():
         trial_dir = recordings_root / f"Trial{trial_num}_{local_ts}"
         radar_dir = trial_dir / "radar"
         mat_dir = trial_dir / "mat"
-        (trial_dir / "dummy").mkdir(parents=True, exist_ok=True)
+        dummy_dir = trial_dir / "dummy"
+        dummy_dir.mkdir(parents=True, exist_ok=True)
+        (dummy_dir / ".gitkeep").touch()
 
     radar_dir.mkdir(parents=True, exist_ok=True)
     mat_dir.mkdir(parents=True, exist_ok=True)

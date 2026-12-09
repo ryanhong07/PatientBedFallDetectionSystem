@@ -759,6 +759,7 @@ def main():
     mat_dir.mkdir(parents=True, exist_ok=True)
     force_dir.mkdir(parents=True, exist_ok=True)
     dummy_dir.mkdir(parents=True, exist_ok=True)
+    (dummy_dir / ".gitkeep").touch()
 
     npz_path = radar_dir / f"{base_name}.npz"
     json_path = radar_dir / f"{base_name}_meta.json"
