@@ -1,0 +1,68 @@
+{
+  "radar_npz": "20261208_145356_trial.npz",
+  "dummy_source": "Trial7.csv",
+  "method": "force_contact_anchor",
+  "force_contact_source": "force",
+  "force_contact_radar_s": 1.9916,
+  "force_fine_xcorr_shift_s": 0.0,
+  "robot_move_radar_s": 1.9586,
+  "push_start_radar_s": 2.32,
+  "human_reaction_delay_s": 0.3284,
+  "dummy_floor_impact_s": 3.5128,
+  "dummy_floor_impact_radar_s": 5.5044,
+  "dummy_peak_g": 270.0,
+  "xcorr_peak": -0.3971,
+  "offset_s": 1.9916,
+  "crashsoft_T0_in_radar_time_s": 1.9916,
+  "note": "t_radar = t_dummy + offset_s; radar frame resolution ~50 ms",
+  "pressure_sync": {
+    "pressure_csv": "bed_recording_2026-12-08_14-53-57.csv",
+    "imu_csv": "bed_recording_2026-12-08_14-53-57_imu.csv",
+    "method": "co_triggered_utc",
+    "pressure_offset_s": 0.2087,
+    "pressure_to_dummy_offset_s": 1.7828,
+    "direct_radar_pressure_offset_s": 0.1501,
+    "implied_radar_pressure_offset_s": 2.9816,
+    "triangle_closure_error_s": 2.8315,
+    "xcorr_pressure_dummy": 0.6331,
+    "xcorr_radar_pressure": 0.8778,
+    "events_pressure_time": {
+      "has_fall_unloading": true,
+      "initial_load_counts": 482.18,
+      "final_load_counts": 6.35,
+      "unloading_onset_s": 2.5,
+      "peak_unloading_s": 3.0,
+      "peak_unloading_rate_counts_per_s": 333.19,
+      "half_unloaded_s": 3.4,
+      "bed_exit_complete_s": 5.5,
+      "unloading_duration_s": 3.0,
+      "marked_events": [
+        {
+          "frame_idx": 18,
+          "label": "ROBOT_PLAY",
+          "elapsed_s": 1.8
+        },
+        {
+          "frame_idx": 22,
+          "label": "PUSH_START",
+          "elapsed_s": 2.2
+        }
+      ]
+    },
+    "events_radar_time": {
+      "unloading_onset_radar_s": 2.709,
+      "peak_unloading_radar_s": 3.209,
+      "peak_unloading_rate_counts_per_radar_s": 333.399,
+      "half_unloaded_radar_s": 3.609,
+      "bed_exit_complete_radar_s": 5.709
+    },
+    "events_dummy_time": {
+      "unloading_onset_dummy_s": 0.717,
+      "peak_unloading_dummy_s": 1.217,
+      "peak_unloading_rate_counts_per_dummy_s": 331.407,
+      "half_unloaded_dummy_s": 1.617,
+      "bed_exit_complete_dummy_s": 3.717
+    },
+    "note": "t_radar = t_pressure + pressure_offset_s; t_dummy = t_radar - offset_s"
+  }
+}

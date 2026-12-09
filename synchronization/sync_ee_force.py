@@ -389,7 +389,7 @@ def render_matplotlib_png(
     except ImportError:
         return False
 
-    fig, axes = plt.subplots(3, 1, figsize=(12, 8.5), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(12, 9.2), sharex=True)
     t_min, t_max = t_sync[0], t_sync[-1]
     f_lim = nice_sym_limit(d_chs_filt[:3], 0.01)
     t_lim = nice_sym_limit(d_chs_filt[3:], 0.0005)
@@ -398,8 +398,8 @@ def render_matplotlib_png(
     axes[0].plot(t_sync, x_mm, lw=2.0, color="#1d4ed8", label="X position [mm]")
     axes[0].set_ylabel("X Position [mm]")
     axes[0].set_xlim(t_min, t_max)
-    axes[0].set_title(f"1. UR10e End-Effector Position (Trial {trial}, lag={lag_used_s:+.3f} s)")
-    axes[0].legend(loc="upper left", fontsize=8.5)
+    axes[0].set_title(f"1. UR10e End-Effector Position (Trial {trial}, lag={lag_used_s:+.3f} s)", pad=20, fontweight="bold")
+    axes[0].legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8.5, frameon=False)
     axes[0].grid(True, alpha=0.25)
 
     # Panel 2: Filtered Force
@@ -408,8 +408,8 @@ def render_matplotlib_png(
     axes[1].axhline(0.0, color="#9ca3af", ls="--", lw=0.8)
     axes[1].set_ylim(-f_lim, f_lim)
     axes[1].set_ylabel("ΔForce (ch1–ch3)")
-    axes[1].set_title(f"2. 6-Axis Force Sensor (Tare-Subtracted, Low-Pass {cutoff_hz:g} Hz)")
-    axes[1].legend(loc="upper left", fontsize=8.5, ncol=3)
+    axes[1].set_title(f"2. 6-Axis Force Sensor (Tare-Subtracted, Low-Pass {cutoff_hz:g} Hz)", pad=20, fontweight="bold")
+    axes[1].legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8.5, ncol=3, frameon=False)
     axes[1].grid(True, alpha=0.25)
 
     # Panel 3: Filtered Torque
@@ -419,12 +419,12 @@ def render_matplotlib_png(
     axes[2].set_ylim(-t_lim, t_lim)
     axes[2].set_ylabel("ΔTorque (ch4–ch6)")
     axes[2].set_xlabel("Time [s]")
-    axes[2].set_title(f"3. 6-Axis Torque Sensor (Tare-Subtracted, Low-Pass {cutoff_hz:g} Hz)")
-    axes[2].legend(loc="upper left", fontsize=8.5, ncol=3)
+    axes[2].set_title(f"3. 6-Axis Torque Sensor (Tare-Subtracted, Low-Pass {cutoff_hz:g} Hz)", pad=20, fontweight="bold")
+    axes[2].legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8.5, ncol=3, frameon=False)
     axes[2].grid(True, alpha=0.25)
 
-    fig.tight_layout()
-    fig.savefig(out_png, dpi=150)
+    fig.tight_layout(h_pad=1.4)
+    fig.savefig(out_png, dpi=150, bbox_inches="tight")
 
     backend = plt.get_backend().lower()
     is_interactive = backend not in ("agg", "cairo", "pdf", "ps", "svg", "template")
@@ -740,7 +740,11 @@ def main() -> None:
     svg_path = args.output_dir / f"ee_force_analysis_{args.trial}.svg"
     render_svg_plot(svg_path, t_sync, x_s, dch_filt, args.lag, args.cutoff_hz, args.trial)
 
-    png_name = f"ee_force_trial{args.trial}_sync.png"
+    png_name = (
+        f"ee_force_{args.trial}_sync.png"
+        if str(args.trial).lower().startswith("trial")
+        else f"ee_force_trial{args.trial}_sync.png"
+    )
     png_path = args.output_dir / png_name
     png_ok = render_matplotlib_png(
         png_path, t_sync, x_s, dch_filt, args.lag, args.cutoff_hz, args.trial, no_show=args.no_show
@@ -750,7 +754,8 @@ def main() -> None:
 
     img_copy_path = None
     if png_ok:
-        img_dir = (project_root / "Image") if (project_root / "Image").exists() else (project_root / "image")
+        img_root = (project_root / "Image") if (project_root / "Image").exists() else (project_root / "image")
+        img_dir = img_root / "ee_force"
         img_dir.mkdir(parents=True, exist_ok=True)
         img_copy_path = img_dir / png_name
         shutil.copy2(png_path, img_copy_path)

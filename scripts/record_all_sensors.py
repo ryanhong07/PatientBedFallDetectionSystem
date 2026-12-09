@@ -398,6 +398,8 @@ class EEPoseRecorder:
                     print(f"\n[UR10e Robot] Failed to load '{urp_filename}': {load_res.answer}")
                     return
 
+                play_utc = time.time()
+                play_perf = time.perf_counter()
                 play_res = self._call_service_sync(play_cli, Trigger.Request(), "/dashboard_client/play")
                 if not play_res.success:
                     print(f"\n[UR10e Robot] Failed to play '{urp_filename}': {play_res.message}")
@@ -405,7 +407,7 @@ class EEPoseRecorder:
 
                 print(f"\n>>> [UR10e ROBOT] Started '{urp_filename}' ({play_res.message})")
                 if on_started is not None:
-                    on_started()
+                    on_started(play_utc, play_perf)
             except Exception as exc:
                 print(f"\n[UR10e Robot] Auto-run error: {exc}")
 
@@ -869,9 +871,9 @@ def main():
 
         # Auto-load & play UR10e program after resting baseline (non-blocking)
         if not args.no_robot_run and pose_rec.active:
-            def _on_robot_started():
-                ev_utc = time.time()
-                ev_perf = time.perf_counter() - t0_perf
+            def _on_robot_started(ev_utc=None, ev_perf_abs=None):
+                ev_utc = ev_utc if ev_utc is not None else time.time()
+                ev_perf = (ev_perf_abs if ev_perf_abs is not None else time.perf_counter()) - t0_perf
                 pressure_bridge.mark_event("ROBOT_PLAY")
                 events.append({
                     "label": "ROBOT_PLAY",
