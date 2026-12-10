@@ -148,6 +148,43 @@ def detect_first_spike(t, act, baseline_s=0.3, k=8.0):
     return float(t[idx[0]]) if len(idx) else None
 
 
+def detect_dummy_motion_onset_s(t_d_act, d_act, min_sustain_s=0.02):
+    """
+    Detect the first sustained motion onset on the dummy accelerometer activity curve
+    (1 kHz moving-RMS in g). Uses the pre-trigger / initial rest window for noise floor.
+    Returns onset time in CrashSoft t_dummy [s], or None if no clear motion is found.
+    """
+    if len(t_d_act) < 30:
+        return None
+    # Prefer pre-trigger buffer (t < 0) if available, else first 0.08 s
+    pre = t_d_act < 0.0
+    if np.count_nonzero(pre) < 20:
+        pre = t_d_act <= (t_d_act[0] + 0.08)
+    med = float(np.median(d_act[pre]))
+    mad = float(np.median(np.abs(d_act[pre] - med))) * 1.4826 + 1e-6
+    hi_th = max(med + 10.0 * mad, 0.03)
+    lo_th = max(med + 4.0 * mad, 0.01)
+
+    dt = float(np.median(np.diff(t_d_act)))
+    n_sustain = max(3, int(round(min_sustain_s / dt))) if dt > 0 else 20
+
+    # Search only after t >= 0.0 (ignore pre-trigger buffer artifacts)
+    start_i = int(np.searchsorted(t_d_act, 0.0))
+    above = d_act[start_i:] > hi_th
+    if len(above) < n_sustain:
+        return None
+    # Rolling sum to find first run of n_sustain consecutive samples > hi_th
+    csum = np.concatenate([[0], np.cumsum(above.astype(np.int32))])
+    runs = np.nonzero((csum[n_sustain:] - csum[:-n_sustain]) == n_sustain)[0]
+    if len(runs) == 0:
+        return None
+    idx = start_i + int(runs[0])
+    # Walk back to where signal first leaves the lower threshold
+    while idx > start_i and d_act[idx - 1] > lo_th:
+        idx -= 1
+    return float(t_d_act[idx])
+
+
 def zscore_log(x):
     y = np.log1p(x / (np.median(x) + 1e-12))
     return (y - y.mean()) / (y.std() + 1e-12)
@@ -686,15 +723,27 @@ def main():
     if args.no_delay_comp:
         force_contact_s = None
 
+    dummy_onset_s = detect_dummy_motion_onset_s(t_d_act, d_act)
+    software_trigger_mode = (dummy_onset_s is not None and dummy_onset_s >= 0.35)
+
     if args.offset is not None:
         offset = args.offset
         result.update(method="manual")
     elif force_contact_s is not None:
+        # If dummy was flat for >= 0.35s after CrashSoft T0=0 (software trigger pressed early),
+        # align dummy first motion onset (dummy_onset_s) to force_contact_s instead of T0=0.
+        if software_trigger_mode:
+            anchor_offset = float(force_contact_s - dummy_onset_s)
+        else:
+            anchor_offset = float(force_contact_s)
+
         # Fine cross-correlation refinement within +/-0.25s of hardware GSV force contact
-        _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, 0.0, float(t_r[-1]))
-        anchor_r = float(np.interp(force_contact_s, lags, np.nan_to_num(scores, nan=0.0)))
-        fine_lo = max(0.0, force_contact_s - 0.25)
-        fine_hi = min(float(t_r[-1]), force_contact_s + 0.25)
+        xc_lo = min(0.0, anchor_offset - 0.5)
+        xc_hi = max(float(t_r[-1]), anchor_offset + 0.5)
+        _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, xc_lo, xc_hi)
+        anchor_r = float(np.interp(anchor_offset, lags, np.nan_to_num(scores, nan=0.0)))
+        fine_lo = anchor_offset - 0.25
+        fine_hi = anchor_offset + 0.25
         in_fine = (lags >= fine_lo) & (lags <= fine_hi) & ~np.isnan(scores)
         fine_shift_s = 0.0
         if np.any(in_fine):
@@ -703,25 +752,33 @@ def main():
             if cand_r >= 0.40 and cand_r > anchor_r + 0.02:
                 offset = cand_offset
                 score = cand_r
-                fine_shift_s = offset - force_contact_s
+                fine_shift_s = offset - anchor_offset
             else:
-                offset = float(force_contact_s)
+                offset = anchor_offset
                 score = anchor_r
         else:
-            offset = float(force_contact_s)
+            offset = anchor_offset
             score = anchor_r
 
-        human_delay_s = float(push_start - offset) if push_start is not None else 0.0
+        contact_radar_s = offset + (dummy_onset_s if software_trigger_mode else 0.0)
+        human_delay_s = float(push_start - contact_radar_s) if push_start is not None else 0.0
         c_src = (force_data or {}).get("contact_source") or "force"
+        trig_note = (
+            f" [software trigger: dummy onset at t_dummy={dummy_onset_s:.3f}s -> offset={offset:+.3f}s]"
+            if software_trigger_mode else ""
+        )
         print(
             f"Sync   (Radar<->Dummy): GSV {c_src} contact={force_contact_s:.3f}s, "
-            f"fine xcorr shift={fine_shift_s:+.3f}s (r={score:.3f}) -> T0={offset:.3f}s in radar time "
-            f"(robot move={robot_move_s:.3f}s"
+            f"fine xcorr shift={fine_shift_s:+.3f}s (r={score:.3f}) -> contact={contact_radar_s:.3f}s in radar time"
+            f"{trig_note} (robot move={robot_move_s:.3f}s"
             + (f", PUSH_START={push_start:.3f}s -> reaction={human_delay_s:+.3f}s" if push_start is not None else "")
             + f", impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s)"
         )
+        base_method = "force_contact_software_trigger" if software_trigger_mode else "force_contact_anchor"
         result.update(
-            method="force_contact_xcorr_refined" if abs(fine_shift_s) > 1e-4 else "force_contact_anchor",
+            method=(base_method + "_xcorr_refined") if abs(fine_shift_s) > 1e-4 else base_method,
+            software_trigger_detected=bool(software_trigger_mode),
+            dummy_motion_onset_s=round(float(dummy_onset_s), 4) if dummy_onset_s is not None else None,
             force_contact_source=c_src,
             force_contact_radar_s=round(float(force_contact_s), 4),
             force_fine_xcorr_shift_s=round(fine_shift_s, 4),
@@ -960,7 +1017,8 @@ def main():
     show_xcorr_panel = (lags is not None) and (result.get("method") == "xcorr")
     n_rows = (4 if has_p else 2) + (1 if has_f else 0) + (1 if show_xcorr_panel else 0)
     use_dummy_ref = (args.time_ref == "dummy")
-    t_shift = -offset if use_dummy_ref else 0.0
+    plot_zero_radar_s = (offset + dummy_onset_s) if (software_trigger_mode and args.offset is None and force_contact_s is not None) else offset
+    t_shift = -plot_zero_radar_s if use_dummy_ref else 0.0
     fig, ax = plt.subplots(
         n_rows, 1, figsize=(13, 3.0 * n_rows),
         sharex=(not show_xcorr_panel or not use_dummy_ref)
@@ -1080,10 +1138,11 @@ def main():
         row_idx += 1
 
     # Draw T0 and radar event lines on all time-series panels
+    t0_label = "T0: Force Contact (0.00s) " if (software_trigger_mode and args.offset is None and force_contact_s is not None) else "T0: Back Trigger (0.00s) "
     for a_ in ax[:row_idx]:
         if use_dummy_ref:
             a_.axvline(0.0, color="#008080", ls="-", lw=1.2, alpha=0.85)
-            a_.text(0.0, a_.get_ylim()[1], "T0: Back Trigger (0.00s) ", color="#008080", rotation=90, va="top", ha="right", fontsize=7.5, fontweight="bold")
+            a_.text(0.0, a_.get_ylim()[1], t0_label, color="#008080", rotation=90, va="top", ha="right", fontsize=7.5, fontweight="bold")
         for e in events:
             if e["label"] == "ROBOT_PLAY":
                 continue
@@ -1109,7 +1168,8 @@ def main():
         ax_xc.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8, ncol=2, frameon=False)
         ax_xc.grid(True, alpha=0.25)
     else:
-        ax[-1].set_xlabel("Time Relative to Dummy Back Trigger T0 [s]" if use_dummy_ref else "Radar Time [s]")
+        xlabel_dummy = "Time Relative to Robot Contact T0 [s]" if (software_trigger_mode and args.offset is None and force_contact_s is not None) else "Time Relative to Dummy Back Trigger T0 [s]"
+        ax[-1].set_xlabel(xlabel_dummy if use_dummy_ref else "Radar Time [s]")
 
     for a_ in ax:
         a_.tick_params(labelbottom=True)
