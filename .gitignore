@@ -22,3 +22,6 @@ output/
 # Data recordings
 # Auto-generated CrashSoft dummy CSVs (keep source .xls files & .gitkeep tracked)
 recordings/*/dummy/*.csv
+
+
+.github

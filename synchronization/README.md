@@ -35,22 +35,42 @@ python synchronization/scripts/process_trial.py recordings/Trial1_20261208_13285
 
 ---
 
-## 1. The Synchronization Problem: Three Independent Sensor Clocks
+## 1. The Synchronization Problem: Five Sensors, Two Independent Clocks
 
-During a bed-fall experiment, three independent data acquisition systems record the fall simultaneously, each running on its own hardware clock and sampling rate:
+During a bed-fall experiment recorded with [`scripts/record_all_sensors.py`](../scripts/record_all_sensors.py), **4 sensors start together on the same laptop clock (`t = 0.000 s`)**, while the **5th sensor (Crash-Test Dummy)** runs on its own independent hardware trigger:
 
-| Modality | Hardware | Sampling Rate | Native Time Axis ($t = 0\text{ s}$) |
+| Modality | Hardware | Sampling Rate | Native Clock ($t = 0\text{ s}$) |
 | :--- | :--- | :--- | :--- |
-| **1. Ceiling Radar** | Infineon BGT60TR13C (60 GHz FMCW, 1 TX / 3 RX) | **20 Hz** ($\Delta t \approx 50\text{ ms}$) | **`t_radar`**: Starts when `record_fall_radar.py` begins acquisition. |
-| **2. Crash-Test Dummy** | MESSRING CrashSoft M=BUS Triaxial Accelerometers | **20,000 Hz** ($\Delta t = 50\ \mu\text{s}$) | **`t_dummy`**: $T_0 = 0\text{ s}$ is the M=BUS trigger (start of UR10e robot push), with a $-0.1\text{ s}$ pre-trigger buffer. |
-| **3. Pressure Mat + Bed IMUs** | BedGuard 20-Pixel Mat + 2× LSM6DS3TR-C Bed IMUs | **~10 Hz** (Mat)<br>**12.5 Hz** (IMUs) | **`t_pressure`**: Starts when the BedGuard recorder opens the CSV stream. |
+| **1. Ceiling Radar** | Infineon BGT60TR13C (60 GHz FMCW, 1 TX / 3 RX) | **20 Hz** ($\Delta t \approx 50\text{ ms}$) | **Laptop master clock (`t_radar`)**: Starts immediately at $t = 0\text{ s}$. |
+| **2. UR10e Arm Pose** | UR10e ROS 2 TF (`base_link -> tool0`) | **~50 Hz** | **Same laptop clock** (`t0_perf`): Starts simultaneously with Radar. |
+| **3. 6-Axis Force/Torque** | ME-Messsysteme GSV-86 on UR10e wrist | **~50 Hz** | **Same laptop clock** (`t0_perf`): Starts simultaneously with Radar. |
+| **4. Pressure Mat + Bed IMUs** | BedGuard 20-Pixel Mat + 2× LSM6DS3TR-C Bed IMUs | **~10 Hz** (Mat)<br>**12.5 Hz** (IMUs) | **Same laptop UTC clock**, but first USB packet arrives ~`0.18–0.21 s` after start. |
+| **5. Crash-Test Dummy** | MESSRING CrashSoft M=BUS Triaxial Accelerometers | **20,000 Hz** ($\Delta t = 50\ \mu\text{s}$) | **Separate PC / hardware trigger (`t_dummy`)**: $T_0 = 0\text{ s}$ is triggered later when the robot touches the back contact switch (with a $-0.1\text{ s}$ pre-trigger buffer). |
 
-### The Goal
-We use the **Radar timeline (`t_radar`)** as the master reference clock and determine two time offsets ($\Delta t_{\text{dummy}}$ = `offset_s` and $\Delta t_{\text{pressure}}$ = `pressure_offset_s`) so every sample from every sensor maps to the exact same physical instant:
+### What Delays Are (and Are Not) Compensated?
 
-$$t_{\text{radar}} = t_{\text{dummy}} + \Delta t_{\text{dummy}}$$
+In plain English, for current 4-sensor + dummy trials, our scripts only compensate **three clock/USB timing effects**:
 
-$$t_{\text{radar}} = t_{\text{pressure}} + \Delta t_{\text{pressure}}$$
+1. **Dummy $\leftrightarrow$ Rest of Sensors (`offset_s`)**:
+   Because CrashSoft starts on its own back-contact trigger (`T0 = 0 s`) rather than when you press start, `sync_dummy_radar.py` finds the exact instant the robot touches the dummy on the **6-axis GSV force/moment sensor** (`force_contact_radar_s`) and aligns `T0 = 0 s` to that timestamp.
+2. **Pressure Mat Startup Offset (`pressure_offset_s`, typically ~`0.18–0.21 s`)**:
+   Even though the pressure mat is told to start at `t = 0.000 s`, it only sends a new frame every `0.10 s` (10 Hz), so the first CSV row actually arrives ~`0.2 s` after the radar starts. Instead of pretending that first row happened at `0.000 s`, we place it at its real UTC arrival offset (`t0_utc_s - recording_start_utc_s`) so it matches the radar clock.
+3. **Pressure Mat USB Serial Burst De-Jittering (typically ~`10–20 ms`)**:
+   Inside the mat controller, readings are taken at a steady ~`0.100 s` metronome pace, but USB serial buffering causes host arrival gaps to wobble slightly (e.g., `0.106 s, 0.092 s, 0.108 s...`). Fitting a straight, uniform `0.100 s` grid removes those tiny ±10 ms delivery hiccups so the unloading slope (`-dP/dt`) stays clean.
+
+> **Important — What is NOT compensated:**
+> * **Physical mattress foam decompression lag is NOT shifted out.** Because the pressure mat stays on its true UTC wall-clock time, any physical delay as the mattress foam decompresses remains visible in the plots and data as it actually occurred.
+> * **Radar, UR10e Arm Pose, and GSV Force** already share the same laptop `perf_counter` clock and have **zero** time shift applied by default (`lag = 0.0 s`).
+> * Internal sensor/firmware latencies before packets reach the laptop are not separately subtracted.
+
+### The Alignment Equations
+Using the **Radar timeline (`t_radar`)** as the master clock, every sensor maps to the same physical instant:
+
+$$t_{\text{radar}} = t_{\text{dummy}} + \Delta t_{\text{dummy}} \qquad (\text{where } \Delta t_{\text{dummy}} = \texttt{offset\_s})$$
+
+$$t_{\text{radar}} = t_{\text{pressure}} + \Delta t_{\text{pressure}} \qquad (\text{where } \Delta t_{\text{pressure}} = \texttt{pressure\_offset\_s})$$
+
+For plots (default `--time-ref dummy`), the entire timeline is shifted by `-\texttt{offset\_s}` so the physical robot-to-dummy contact sits at **`T0 = 0.00 s`**.
 
 ---
 
@@ -90,21 +110,20 @@ This compresses extreme spikes and puts radar energy, dummy $g$'s, and mattress 
 
 ## 3. How the Time Offsets & Sampling Rates Are Aligned
 
-### Step 1: Aligning Radar $\leftrightarrow$ Dummy (`offset_s`) & Human Reaction Delay
-The script selects the most accurate method available for the trial:
+### Step 1: Aligning Radar $\leftrightarrow$ Dummy (`offset_s`)
+The script automatically selects the most accurate method available for the trial:
 
-* **Method 1 — `PUSH_START` + On-Bed Cross-Correlation (`method: "push_start_onbed_xcorr"`)**:
-  Used for full robot-push fall trials where the physical CrashSoft contact trigger taped behind the dummy's back defines **`T0 = 0.00 s`**, and the operator presses `p` (`PUSH_START`) upon seeing the robot touch the dummy.
-  * Because `PUSH_START` is pressed after a short human visual reaction delay ($\Delta t_{\text{human}} \in [0.00\text{ s}, 0.50\text{ s}]$), `estimate_human_reaction_delay()` isolates the **on-bed window** (`0.0 s` to `t_impact - 0.45 s`) of the smoothed (`0.10 s` moving RMS) dummy accelerometers and slides the Pressure Mat's `unloading_rate + Mat IMU` activity across `[0.00 s, 0.50 s]` in `2 ms` steps.
-  * At each step, **Pearson correlation ($r$)** scores the unitless shape match across all overlapping points, picking the delay that aligns the dummy's bed-exit drop with the mat's `Peak -dP/dt` (for example, `0.232 s` in trial `20261113_154906`).
-  * Setting `offset_s = push_start - human_reaction_delay_s` locks `T0 = 0.00 s` onto the master timeline.
-* **Method 2 — Coarse Event Marker + Full Cross-Correlation (`method: "xcorr"`)**:
-  For legacy trials without a co-triggered pressure recording or without a $>20\,g$ floor impact, `xcorr_offset()` searches $\pm 1.0\text{ s}$ around `SYNC_TAP` / `PUSH_START` (or the full recording) in $2\text{ ms}$ steps to maximize Pearson $r$ between `zscore_log(radar_E)` and `zscore_log(d_act)`.
+* **Method 1 — GSV 6-Axis Force/Moment Contact Anchor (`method: "force_contact_anchor"` / `"force_contact_xcorr_refined"`)** *(default for current 4-sensor trials)*:
+  Uses the co-recorded UR10e EE pose + GSV-86 force/moment CSVs to find the exact instant the robot makes physical contact with the dummy after the arm begins moving (`force_contact_radar_s`). Optionally refines within `±0.25 s` using Radar $\leftrightarrow$ Dummy cross-correlation only if `r >= 0.40` and it improves `r` by `> 0.02`.
+* **Method 2 — `PUSH_START` + On-Bed Cross-Correlation (`method: "push_start_onbed_xcorr"`)** *(older trials without GSV force)*:
+  Used when GSV force data is absent and the operator presses `p` (`PUSH_START`) upon seeing the robot touch the dummy. `estimate_human_reaction_delay()` estimates the human visual reaction delay ($\Delta t_{\text{human}} \in [0.00\text{ s}, 0.50\text{ s}]$) by sliding the Pressure Mat's activity against the dummy's on-bed motion, then sets `offset_s = push_start - human_reaction_delay_s`.
+* **Method 3 — Coarse Event Marker + Full Cross-Correlation (`method: "xcorr"`)** *(legacy fallback)*:
+  For legacy trials without force data, co-triggered pressure, or a $>20\,g$ floor impact, `xcorr_offset()` searches $\pm 1.0\text{ s}$ around `SYNC_TAP` / `PUSH_START` (or the full recording) in $2\text{ ms}$ steps to maximize Pearson $r$ between `zscore_log(radar_E)` and `zscore_log(d_act)`.
 
 ### Step 2: Aligning Radar $\leftrightarrow$ Pressure Mat (`pressure_offset_s`)
-* **Method 1 — Co-Triggered Recording (`method: "co_triggered_push_start"`)**:
-  When recorded with `record_fall_radar.py`, the Pressure Mat and Radar run on the same laptop clock (`started_radar_elapsed_s` saved in `_meta.json`), giving an exact software alignment (`pressure_offset_s = started_radar_elapsed_s`).
-* **Method 2 — Joint Cross-Correlation Triangle (`method: "joint_xcorr_triangle"` / `"xcorr_radar_pressure"`)**:
+* **Method 1 — Co-Triggered Laptop UTC Clock (`method: "co_triggered_utc"` / `"co_triggered_push_start"`)** *(default)*:
+  When recorded with `record_all_sensors.py` or `record_radar_mat.py`, the Pressure Mat and Radar share the same laptop UTC clock (`recording_start_utc_s`), so `pressure_offset_s = pressure.t0_utc_s - recording_start_utc_s` (typically ~`0.18–0.21 s`, accounting for the first 10 Hz USB packet arrival).
+* **Method 2 — Joint Cross-Correlation Triangle (`method: "joint_xcorr_triangle"` / `"xcorr_radar_pressure"`)** *(legacy fallback)*:
   For legacy recordings started manually without co-trigger metadata, the script computes both direct Radar $\leftrightarrow$ Pressure and Dummy $\leftrightarrow$ Pressure cross-correlations and averages them if triangle closure error is $\le 0.25\text{ s}$.
 
 ### Step 3: Matching Different Sampling Rates onto the 20 Hz Radar Grid (`0.05 s`)
@@ -138,17 +157,21 @@ A 4-to-5 panel visual verification plot aligned by default on **`Time Relative t
 * **Panel 1 — `Synchronized Multi-Sensor Timeline`**:
   Overlays all three sensors on a shared unitless `z`-score scale (`zscore_log`, see Section 2D):
   * **Blue (`Radar MTI motion energy`)**: Per-frame Range FFT ($0.3\text{–}2.5\text{ m}$) with stationary background (bed/floor) subtracted across the 64 chirps (see [`radar/README.md`](../radar/README.md) for the step-by-step radar signal processing walkthrough).
-  * **Orange (`Dummy tipping/fall activity`)**: `0.05 s` moving RMS across all 6 accelerometer channels, clipped at $1.5\times$ the pre-impact 99th percentile so gentle leaning and the frog-squat drop remain visible alongside the floor crash.
+  * **Orange (`Dummdownward fall energy (+v, 1.2–2.5m)`)**: 2D Range-Doppler power restricted to downward radial velocities (`+0.4` to `+3.5 m/s`) in the bed-to-floor range zone (`1.2–2.5 m`), rejecting horizontal UR10e arm motion and isolating falling motion (see [`radar/README.md`](../radar/README.md) for the step-by-step radar signal processing walkthrough).
+  * **Orange (`Dummy tipping/fall activity`)**: `0.05 s` moving RMS across all 6 accelerometer channels, clipped at $1.5\times$ the pre-impact 99th percentile so gentle leaning and the drop remain visible alongside the floor crash.
   * **Green (`Pressure mat unloading + Mat IMU activity`)**: Derived `unloading_rate + 25 × (IMU1 + IMU2)` motion.
-* **Panel 2 — `BedGuard 20-Pixel Pressure Mat`**:
+* **Panel 2 — `Pressure Mat — Bed Weight & Unloading Rate`**:
   * **Black line (`Total Active Load`)**: Sum of $\max(0,\ \text{Raw} - \text{Baseline} - \text{Drift})$ across **all 20 pixels (`S0–S19`)**, where `Baseline` is the empty-mattress calibration tare stored in the controller and `Drift` tracks slow foam creep/warm-up.
   * **Colored lines**: Top 5 heaviest pixels plotted for clarity (e.g., `S17–S19` along the bed edge `Zone 3`, and `S12–S13` in `Zone 2`).
-  * **Pink shaded curve (`-dP/dt`)**: Derived negative time derivative of `total_raw` (`counts/s`), typically showing **Peak 1** (torso leaning forward onto planted feet) and **Peak 2** (buttocks sliding off the mattress edge).
-* **Panel 3 — `Under-Mattress IMUs (12.5 Hz)`**:
+  * **Pink shaded curve (`-dP/dt`)**: Derived negative time derivative of `total_raw` (`counts/s`), typically showing **Peak 1** (torso leaning forward) and **Peak 2** (sliding off the mattress edge).
+* **Panel 3 — `Under-Mattress IMUs — Mattress Vibration & Tilt`**:
   Plots the derived linear acceleration deviation (`|a - a_rest|` in $\text{m/s}^2$) and angular velocity (`|ω| × 10` in $\text{rad/s}$, scaled by `10×` purely for visibility on the same Y-axis) from the 2 IMUs built into the mat underneath the mattress, capturing mattress decompression when the dummy slips off the edge.
-* **Panel 4 — `Crash-Test Dummy Triaxial Resultant Accelerations (20 kHz)`**:
-  Plots the unclipped resultant $|a|$ in $g$ on a **symmetric log (`symlog`)** Y-axis (`0, 0.1, 1, 10, 100 g`) so gentle leaning (`0.1–0.4 g`), the frog-squat drop (`~1 g`), and the floor crash (`179 g`) are all clearly visible together.
+* **Panel 4 — `Crash-Test Dummy — Body Acceleration`**:
+  Plots the unclipped resultant $|a|$ in $g$ on a **symmetric log (`symlog`)** Y-axis (`0, 0.1, 1, 10, 100 g`) so gentle leaning (`0.1–0.4 g`), the drop (`~1 g`), and the floor crash are all clearly visible together.
+* **Panel 5 — `6-Axis Force & Moment Sensor — Robot Push`** *(shown when GSV-86 force CSV is present)*:
+  Plots low-pass filtered `ΔFx, ΔFy, ΔFz` [N] and `ΔMx, ΔMy, ΔMz` [Nm] relative to the pre-motion resting baseline.
 
+*(When EE pose and GSV force CSVs are present, `process_trial.py` also runs `sync_ee_force.py`, saving `<TRIAL>_ee_force_sync.{png,svg,csv,json}` in the same trial folder.)*
 ### 2. `<TRIAL>_sync.json`
 Human-readable JSON summary containing:
 * `offset_s`, `method`, `human_reaction_delay_s`, and `onbed_xcorr_r`
