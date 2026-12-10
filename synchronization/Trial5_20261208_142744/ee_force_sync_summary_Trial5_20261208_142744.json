@@ -1,0 +1,60 @@
+{
+  "trial": "Trial5_20261208_142744",
+  "pose_cleaning": {
+    "source_file": "/home/ryan/Documents/PatientBedFallDetectionSystem/recordings/Trial5_20261208_142744/force/ee_pose_processed_20261208_142744.csv",
+    "raw_rows": 487,
+    "cleaned_rows": 191,
+    "duplicates_removed": 296,
+    "duration_s": 9.723995,
+    "median_dt_s": 0.05197,
+    "effective_rate_hz": 19.24,
+    "x_range_mm": 707.244
+  },
+  "force_cleaning": {
+    "source_file": "/home/ryan/Documents/PatientBedFallDetectionSystem/recordings/Trial5_20261208_142744/force/gsv_six_axis_processed_20261208_142744.csv",
+    "raw_rows": 486,
+    "cleaned_rows": 486,
+    "stale_rows_removed": 0,
+    "compression_ratio": 1.0,
+    "duration_s": 9.693106,
+    "median_dt_s": 0.019976,
+    "effective_rate_hz": 50.06,
+    "baseline_window_s": 0.5,
+    "resting_baseline": {
+      "ch1": 0.193005,
+      "ch2": 1.816705,
+      "ch3": 1.809418,
+      "ch4": -0.282265,
+      "ch5": 0.074128,
+      "ch6": -0.015363
+    }
+  },
+  "filter": {
+    "type": "zero-phase 2nd-order Butterworth low-pass (forward-backward)",
+    "cutoff_hz": 2.5,
+    "sample_rate_hz": 50.0
+  },
+  "sync": {
+    "rate_hz": 50.0,
+    "applied_lag_s": 0.0,
+    "overlap_start_s": 0.0,
+    "overlap_end_s": 9.693106,
+    "synced_rows": 485
+  },
+  "zero_lag_pearson_r_x_vs_filtered_ch": {
+    "ch1": 0.1015,
+    "ch2": 0.0476,
+    "ch3": -0.0341,
+    "ch4": -0.0581,
+    "ch5": 0.1094,
+    "ch6": -0.1416
+  },
+  "outputs": {
+    "pose_cleaned_csv": "/home/ryan/Documents/PatientBedFallDetectionSystem/synchronization/Trial5_20261208_142744/ee_pose_cleaned_Trial5_20261208_142744.csv",
+    "force_cleaned_csv": "/home/ryan/Documents/PatientBedFallDetectionSystem/synchronization/Trial5_20261208_142744/gsv_six_axis_cleaned_Trial5_20261208_142744.csv",
+    "synced_csv": "/home/ryan/Documents/PatientBedFallDetectionSystem/synchronization/Trial5_20261208_142744/ee_force_synced_Trial5_20261208_142744.csv",
+    "plot_svg": "/home/ryan/Documents/PatientBedFallDetectionSystem/synchronization/Trial5_20261208_142744/ee_force_analysis_Trial5_20261208_142744.svg",
+    "plot_png": "/home/ryan/Documents/PatientBedFallDetectionSystem/synchronization/Trial5_20261208_142744/ee_force_Trial5_20261208_142744_sync.png",
+    "plot_png_image_copy": "/home/ryan/Documents/PatientBedFallDetectionSystem/Image/ee_force_Trial5_20261208_142744_sync.png"
+  }
+}

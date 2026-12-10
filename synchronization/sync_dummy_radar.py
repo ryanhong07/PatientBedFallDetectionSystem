@@ -71,6 +71,52 @@ def radar_motion_energy(frames, range_res_m=None, rmin_m=0.0, rmax_m=None):
     return energy
 
 
+def radar_downward_fall_energy(
+    frames,
+    range_res_m=None,
+    max_speed_m_s=4.0,
+    rmin_m=1.2,
+    rmax_m=2.5,
+    vmin_m_s=0.4,
+    vmax_m_s=3.5,
+):
+    """
+    frames: (n_frames, n_rx, n_chirps, n_samples)
+    Computes 2D Range-Doppler power restricted to downward radial velocities (+v, moving
+    away from the ceiling sensor toward the floor) in the bed-to-floor range zone [rmin_m, rmax_m].
+    Rejects horizontal UR10e robot arm motion and isolates true falling motion.
+    """
+    n_frames, n_rx, n_chirps, n_samples = frames.shape
+    n_bins = n_samples // 2
+    r_win = np.hanning(n_samples).astype(np.float32)
+    d_win = np.hanning(n_chirps).astype(np.float32)[None, :, None]
+
+    if range_res_m:
+        ranges = np.arange(n_bins) * float(range_res_m)
+        r_mask = (ranges >= rmin_m) & (ranges <= (rmax_m or ranges[-1]))
+        if not np.any(r_mask):
+            r_mask = np.ones(n_bins, dtype=bool)
+    else:
+        r_mask = np.ones(n_bins, dtype=bool)
+
+    n_dop = 2 * n_chirps
+    vels = np.linspace(-float(max_speed_m_s), float(max_speed_m_s), n_dop, endpoint=False)
+    v_mask = (vels >= vmin_m_s) & (vels <= vmax_m_s)
+    if not np.any(v_mask):
+        v_mask = vels > 0.0
+
+    energy = np.zeros(n_frames, dtype=np.float64)
+    for i in range(n_frames):
+        x = frames[i].astype(np.float32)
+        x = x - x.mean(axis=-1, keepdims=True)
+        rp = np.fft.rfft(x * r_win, axis=-1)[..., :n_bins]
+        rp = rp - rp.mean(axis=1, keepdims=True)
+        rd = np.fft.fftshift(np.fft.fft(rp * d_win, n=n_dop, axis=1), axes=1)
+        rd_pow = np.sum(np.abs(rd) ** 2, axis=0)
+        energy[i] = float(np.sum(rd_pow[np.ix_(v_mask, r_mask)]))
+    return energy
+
+
 # ---------------------------------------------------------------------------
 # Dummy side
 # ---------------------------------------------------------------------------
@@ -185,6 +231,144 @@ def xcorr_pressure_dummy(t_p, p_act, t_d, d_act, lag_min=0.0, lag_max=None, step
         scores[i] = np.corrcoef(p_interp, d_sub)[0, 1]
     best = int(np.nanargmax(scores))
     return float(lags[best]), float(scores[best]), lags, scores
+
+
+def detect_force_contact_radar_s(trial_dir, meta):
+    """
+    Detect the exact physical robot-to-dummy contact instant on the radar master clock
+    using the co-recorded UR10e EE pose + GSV-86 6-axis force CSVs (from record_all_sensors.py).
+    Returns (t_contact_radar_s, t_move_radar_s) or (None, None) if unavailable.
+    """
+    import csv as _csv
+
+    force_dir = None
+    if trial_dir is not None:
+        cand = Path(trial_dir) / "force"
+        force_dir = cand if cand.is_dir() else Path(trial_dir)
+
+    ee_meta = meta.get("ee_pose_recording") or {}
+    gsv_meta = meta.get("gsv_force_recording") or {}
+    ee_start = float(ee_meta.get("started_radar_elapsed_s") or 0.0)
+    gsv_start = float(gsv_meta.get("started_radar_elapsed_s") or 0.0)
+
+    ee_proc = None
+    gsv_raw = None
+    gsv_proc = None
+    if force_dir and force_dir.is_dir():
+        ee_cands = sorted(force_dir.glob("ee_pose*processed*.csv"))
+        if ee_cands:
+            ee_proc = ee_cands[-1]
+        gsv_raw_cands = sorted(p for p in force_dir.glob("gsv_six_axis_*.csv") if "processed" not in p.name and "cleaned" not in p.name)
+        if gsv_raw_cands:
+            gsv_raw = gsv_raw_cands[-1]
+        gsv_proc_cands = sorted(force_dir.glob("gsv_six_axis*processed*.csv"))
+        if gsv_proc_cands:
+            gsv_proc = gsv_proc_cands[-1]
+
+    if gsv_raw is None and gsv_proc is None:
+        return None, None, None
+
+    # Determine when the UR10e arm actually starts moving in radar time
+    t_move_radar = None
+    if ee_proc is not None and ee_proc.exists():
+        try:
+            with ee_proc.open("r", newline="", encoding="utf-8") as f:
+                rows = list(_csv.DictReader(f))
+            if rows:
+                x0 = float(rows[0]["x"])
+                for r in rows:
+                    if abs(float(r["x"]) - x0) > 2.0:
+                        t_move_radar = float(r["stamp_sec"]) + ee_start
+                        break
+        except Exception:
+            t_move_radar = None
+
+    # Load GSV 6-axis force & moment in radar time (raw host_time_sec is already on radar master clock if t[0] >= 0.1s)
+    gsv_path = gsv_raw if (gsv_raw is not None and gsv_raw.exists()) else gsv_proc
+    try:
+        with gsv_path.open("r", newline="", encoding="utf-8") as f:
+            rows = list(_csv.DictReader(f))
+        if len(rows) < 10:
+            return None, t_move_radar, None
+        t = np.array([float(r["host_time_sec"]) for r in rows], dtype=np.float64)
+        if gsv_path == gsv_proc or t[0] < 0.05:
+            t = t + gsv_start
+        ch = np.array(
+            [[float(r[f"ch{k}"]) for k in range(1, 7)] for r in rows],
+            dtype=np.float64,
+        )
+    except Exception:
+        return None, t_move_radar, None
+
+    if t_move_radar is None:
+        t_move_radar = float(t[0]) + 0.5
+
+    # Pre-motion resting baseline right before robot starts moving
+    pre = (t >= t_move_radar - 0.4) & (t <= t_move_radar)
+    if np.sum(pre) < 3:
+        pre = t <= t_move_radar
+    if np.sum(pre) < 3:
+        pre = np.arange(len(t)) < min(15, len(t))
+
+    base = np.median(ch[pre], axis=0)
+    d_ch = ch - base
+    fmag = np.linalg.norm(d_ch[:, :3], axis=1)
+    tmag = np.linalg.norm(d_ch[:, 3:6], axis=1)
+
+    f_med = float(np.median(fmag[pre]))
+    f_mad = float(np.median(np.abs(fmag[pre] - f_med))) * 1.4826 + 0.1
+    m_med = float(np.median(tmag[pre]))
+    m_mad = float(np.median(np.abs(tmag[pre] - m_med))) * 1.4826 + 0.01
+
+    # Prepare low-pass filtered 6-axis curves for plotting (mask extreme serial saturation glitches)
+    d_ch_plot = np.copy(d_ch)
+    f_glitch = np.any(np.abs(d_ch_plot[:, :3]) > 250.0, axis=1)
+    m_glitch = np.any(np.abs(d_ch_plot[:, 3:6]) > 50.0, axis=1)
+    glitch_mask = f_glitch | m_glitch
+    if np.any(glitch_mask) and not np.all(glitch_mask):
+        good = ~glitch_mask
+        for k in range(6):
+            d_ch_plot[:, k] = np.interp(t, t[good], d_ch_plot[good, k])
+    try:
+        from scipy.signal import butter, filtfilt
+        dt_med = float(np.median(np.diff(t)))
+        fs_gsv = 1.0 / dt_med if dt_med > 0 else 50.0
+        if fs_gsv > 6.0 and len(t) > 12:
+            b, a = butter(2, 2.5 / (0.5 * fs_gsv), btype="low")
+            for k in range(6):
+                d_ch_plot[:, k] = filtfilt(b, a, d_ch_plot[:, k])
+    except Exception:
+        pass
+
+    def _first_onset(tw_arr, mag_arr, hi_th, lo_th):
+        for i in range(len(mag_arr) - 2):
+            if mag_arr[i] > hi_th and mag_arr[i + 1] > hi_th and mag_arr[i + 2] > hi_th:
+                j = i
+                while j > 0 and mag_arr[j - 1] > lo_th:
+                    j -= 1
+                return float(tw_arr[j])
+        return None
+
+    win = (t >= t_move_radar) & (t <= t_move_radar + 1.5)
+    tw = t[win]
+    t_f_contact = _first_onset(tw, fmag[win], max(5.0, 8.0 * f_mad), max(2.0, 4.0 * f_mad)) if len(tw) >= 3 else None
+    t_m_contact = _first_onset(tw, tmag[win], max(0.25, 8.0 * m_mad), max(0.10, 4.0 * m_mad)) if len(tw) >= 3 else None
+
+    cands = [(tc, src) for tc, src in ((t_f_contact, "force"), (t_m_contact, "moment")) if tc is not None]
+    if cands:
+        t_contact, contact_src = min(cands, key=lambda x: x[0])
+    else:
+        t_contact, contact_src = None, None
+
+    force_data = {
+        "t_radar_s": t,
+        "d_ch": d_ch_plot,
+        "has_glitch_clipped": bool(np.any(glitch_mask)),
+        "contact_source": contact_src,
+        "t_force_contact_s": t_f_contact,
+        "t_moment_contact_s": t_m_contact,
+    }
+    return t_contact, t_move_radar, force_data
 
 
 def estimate_human_reaction_delay(pressure, dummy, t_dummy_impact, p_push_time_s=0.0, max_delay_s=0.50):
@@ -466,6 +650,8 @@ def main():
 
     # --- 1. Align Pressure Sensor <-> Radar (Direct Co-Trigger if recorded, else XCorr) ---
     radar_E = radar_motion_energy(frames, rng_res, args.rmin, rmax)
+    max_speed = meta.get("actual_metrics", {}).get("max_speed_m_s", 4.0)
+    radar_down_E = radar_downward_fall_energy(frames, rng_res, max_speed, rmin_m=1.2, rmax_m=rmax or 2.5)
     t_d_act, d_act = dummy_activity(dummy, frame_T)
 
     # Detect if dummy recording has a massive floor-impact shock (>20g) after >1.5s of push/tipping
@@ -496,9 +682,57 @@ def main():
     human_delay_s = 0.0
     onbed_r = None
 
+    force_contact_s, robot_move_s, force_data = detect_force_contact_radar_s(trial_dir, meta)
+    if args.no_delay_comp:
+        force_contact_s = None
+
     if args.offset is not None:
         offset = args.offset
         result.update(method="manual")
+    elif force_contact_s is not None:
+        # Fine cross-correlation refinement within +/-0.25s of hardware GSV force contact
+        _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, 0.0, float(t_r[-1]))
+        anchor_r = float(np.interp(force_contact_s, lags, np.nan_to_num(scores, nan=0.0)))
+        fine_lo = max(0.0, force_contact_s - 0.25)
+        fine_hi = min(float(t_r[-1]), force_contact_s + 0.25)
+        in_fine = (lags >= fine_lo) & (lags <= fine_hi) & ~np.isnan(scores)
+        fine_shift_s = 0.0
+        if np.any(in_fine):
+            fine_idx = int(np.nanargmax(np.where(in_fine, scores, np.nan)))
+            cand_offset, cand_r = float(lags[fine_idx]), float(scores[fine_idx])
+            if cand_r >= 0.40 and cand_r > anchor_r + 0.02:
+                offset = cand_offset
+                score = cand_r
+                fine_shift_s = offset - force_contact_s
+            else:
+                offset = float(force_contact_s)
+                score = anchor_r
+        else:
+            offset = float(force_contact_s)
+            score = anchor_r
+
+        human_delay_s = float(push_start - offset) if push_start is not None else 0.0
+        c_src = (force_data or {}).get("contact_source") or "force"
+        print(
+            f"Sync   (Radar<->Dummy): GSV {c_src} contact={force_contact_s:.3f}s, "
+            f"fine xcorr shift={fine_shift_s:+.3f}s (r={score:.3f}) -> T0={offset:.3f}s in radar time "
+            f"(robot move={robot_move_s:.3f}s"
+            + (f", PUSH_START={push_start:.3f}s -> reaction={human_delay_s:+.3f}s" if push_start is not None else "")
+            + f", impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s)"
+        )
+        result.update(
+            method="force_contact_xcorr_refined" if abs(fine_shift_s) > 1e-4 else "force_contact_anchor",
+            force_contact_source=c_src,
+            force_contact_radar_s=round(float(force_contact_s), 4),
+            force_fine_xcorr_shift_s=round(fine_shift_s, 4),
+            robot_move_radar_s=round(robot_move_s, 4) if robot_move_s is not None else None,
+            push_start_radar_s=round(float(push_start), 4) if push_start is not None else None,
+            human_reaction_delay_s=round(human_delay_s, 4) if push_start is not None else None,
+            dummy_floor_impact_s=round(t_dummy_impact, 4),
+            dummy_floor_impact_radar_s=round(offset + t_dummy_impact, 4),
+            dummy_peak_g=round(peak_dummy_g, 2),
+            xcorr_peak=round(score, 4),
+        )
     elif push_start is not None and has_long_push_to_impact:
         # Anchor CrashSoft T0=0s (physical back contact trigger) relative to PUSH_START,
         # correcting for the operator's visual reaction delay via on-bed cross-correlation.
@@ -591,9 +825,14 @@ def main():
             pressure_offset = float(args.pressure_offset)
             p_method = "manual"
         elif co_trig_p_start is not None:
-            # Direct hardware/software co-trigger recorded by record_fall_radar.py!
-            pressure_offset = float(co_trig_p_start)
-            p_method = "co_triggered_push_start"
+            # Direct hardware/software co-trigger on the same host UTC clock
+            radar_start_utc = meta.get("recording_start_utc_s")
+            if radar_start_utc is not None and abs(pressure.t0_utc_s - float(radar_start_utc)) < 30.0:
+                pressure_offset = float(pressure.t0_utc_s - float(radar_start_utc))
+                p_method = "co_triggered_utc"
+            else:
+                pressure_offset = float(co_trig_p_start)
+                p_method = "co_triggered_push_start"
             offset_pd = offset - pressure_offset
         else:
             # Fallback for legacy unlinked recordings: search Radar <-> Pressure around implied window
@@ -656,6 +895,7 @@ def main():
         radar_time_s=t_r,
         radar_time_dummy_s=(t_r - offset).astype(np.float64),
         radar_motion_energy=radar_E,
+        radar_downward_fall_energy=radar_down_E,
         dummy_time_radar_s=dummy.time_s + offset,
         dummy_data_g=dummy.data_g.astype(np.float32),
         dummy_names=np.array(dummy.names),
@@ -698,7 +938,10 @@ def main():
         outdir_path = PROJECT_ROOT / outdir_path
     outdir_path.mkdir(parents=True, exist_ok=True)
 
-    stem = os.path.splitext(os.path.basename(radar_path))[0]
+    if trial_dir is not None and trial_dir.name.lower().startswith("trial"):
+        stem = trial_dir.name
+    else:
+        stem = os.path.splitext(os.path.basename(radar_path))[0]
     base = str(outdir_path / stem)
     if not args.no_delay_comp:
         out_npz = base + "_synced.npz"
@@ -713,18 +956,19 @@ def main():
 
     # --- Plot ---
     has_p = pressure is not None and pressure_offset is not None
+    has_f = force_data is not None
     show_xcorr_panel = (lags is not None) and (result.get("method") == "xcorr")
-    n_rows = (4 if has_p else 2) + (1 if show_xcorr_panel else 0)
+    n_rows = (4 if has_p else 2) + (1 if has_f else 0) + (1 if show_xcorr_panel else 0)
     use_dummy_ref = (args.time_ref == "dummy")
     t_shift = -offset if use_dummy_ref else 0.0
     fig, ax = plt.subplots(
-        n_rows, 1, figsize=(13, 2.75 * n_rows),
+        n_rows, 1, figsize=(13, 3.0 * n_rows),
         sharex=(not show_xcorr_panel or not use_dummy_ref)
     )
     x_min, x_max = float(t_r[0] + t_shift), float(t_r[-1] + t_shift)
 
     # Panel 0: Aligned Normalized Activity Signals
-    ax[0].plot(t_r + t_shift, zscore_log(radar_E), lw=1.5, color="#1f77b4", label="Radar MTI motion energy")
+    ax[0].plot(t_r + t_shift, zscore_log(radar_down_E), lw=1.6, color="#1f77b4", label="Radar downward fall energy (+v, 1.2–2.5m)")
     ax[0].plot(t_d_act + offset + t_shift, zscore_log(d_act_tipping), lw=1.4, color="#ff7f0e", alpha=0.85, label="Dummy tipping/fall activity")
     if has_p:
         ax[0].plot(
@@ -735,10 +979,10 @@ def main():
             alpha=0.85,
             label="Pressure mat unloading + Mat IMU activity",
         )
-    ax[0].set_title("1. Synchronized Multi-Sensor Timeline")
+    ax[0].set_title("1. Synchronized Multi-Sensor Timeline", pad=20, fontweight="bold")
     ax[0].set_ylabel("Normalized\nActivity [z]")
     ax[0].set_xlim(x_min, x_max)
-    ax[0].legend(loc="upper left", fontsize=8, ncol=3)
+    ax[0].legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8, ncol=3, frameon=False)
     ax[0].grid(True, alpha=0.25)
 
     row_idx = 1
@@ -757,21 +1001,10 @@ def main():
         ax_p_r.set_ylabel("-dP/dt [counts/s]", color="crimson", fontsize=8)
         ax_p_r.tick_params(axis="y", labelcolor="crimson", labelsize=8)
 
-        ev_pr = result["pressure_sync"].get("events_radar_time", {})
-        for k_ev, lbl_ev, col_ev in [
-            ("unloading_onset_radar_s", "Unloading Onset", "#2ca02c"),
-            ("peak_unloading_radar_s", "Peak -dP/dt", "crimson"),
-            ("bed_exit_complete_radar_s", "Bed Exit (0 Load)", "purple"),
-        ]:
-            if k_ev in ev_pr:
-                ev_x = ev_pr[k_ev] + t_shift
-                ax_p.axvline(ev_x, color=col_ev, ls="-.", lw=1.2, alpha=0.85)
-                ax_p.text(ev_x, ax_p.get_ylim()[1] * 0.92, f" {lbl_ev}", color=col_ev, rotation=90, va="top", fontsize=7, fontweight="bold")
-
         ax_p.set_ylabel("Pressure Load\n[counts]")
         ax_p.set_xlim(x_min, x_max)
-        ax_p.set_title("2. Pressure Mat — Bed Weight & Unloading Rate")
-        ax_p.legend(loc="upper left", fontsize=7, ncol=3)
+        ax_p.set_title("2. Pressure Mat — Bed Weight & Unloading Rate", pad=30, fontweight="bold")
+        ax_p.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=7.5, ncol=3, frameon=False)
         ax_p.grid(True, alpha=0.25)
         row_idx += 1
 
@@ -789,8 +1022,8 @@ def main():
                 ax_imu.plot(t_i + pressure_offset + t_shift, gyr_dev * 10.0, lw=1.0, ls="--", color=c_i, alpha=0.75, label=f"Mat IMU {imu_id} |ω| × 10 [rad/s]")
         ax_imu.set_xlim(x_min, x_max)
         ax_imu.set_ylabel("Mat IMU\n[m/s² | 10×rad/s]")
-        ax_imu.set_title("3. Under-Mattress IMUs — Mattress Vibration & Tilt")
-        ax_imu.legend(loc="upper left", fontsize=7, ncol=2)
+        ax_imu.set_title("3. Under-Mattress IMUs — Mattress Vibration & Tilt", pad=22, fontweight="bold")
+        ax_imu.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=7.5, ncol=4, frameon=False)
         ax_imu.grid(True, alpha=0.25)
         row_idx += 1
 
@@ -812,11 +1045,39 @@ def main():
     ax_d.set_xlim(x_min, x_max)
     ax_d.set_ylabel("Dummy |a| [g]\n(log scale)" if has_long_push_to_impact else "Dummy |a| [g]")
     panel_num = row_idx + 1
-    ax_d.set_title(f"{panel_num}. Crash-Test Dummy — Body Acceleration")
+    d_pad = 30 if len(triax_names) > 3 else 20
+    ax_d.set_title(f"{panel_num}. Crash-Test Dummy — Body Acceleration", pad=d_pad, fontweight="bold")
     if len(triax_names) <= 12:
-        ax_d.legend(fontsize=7, ncol=3, loc="upper left")
+        ax_d.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=7.5, ncol=3, frameon=False)
     ax_d.grid(True, alpha=0.25)
     row_idx += 1
+
+    # Panel 5 (optional): 6-Axis Force & Moment Sensor (Robot Push)
+    if has_f:
+        ax_f = ax[row_idx]
+        tf_plot = force_data["t_radar_s"] + t_shift
+        d_ch_p = force_data["d_ch"]
+        l1, = ax_f.plot(tf_plot, d_ch_p[:, 0], lw=1.4, color="#2563eb", label="ΔFx (ch1) [N]")
+        l2, = ax_f.plot(tf_plot, d_ch_p[:, 1], lw=1.4, color="#16a34a", label="ΔFy (ch2) [N]")
+        l3, = ax_f.plot(tf_plot, d_ch_p[:, 2], lw=1.4, color="#ea580c", label="ΔFz (ch3) [N]")
+        ax_f.axhline(0.0, color="#9ca3af", ls=":", lw=0.8)
+        ax_f.set_xlim(x_min, x_max)
+        ax_f.set_ylabel("Robot ΔForce\n[N]")
+
+        ax_m = ax_f.twinx()
+        l4, = ax_m.plot(tf_plot, d_ch_p[:, 3], lw=1.2, ls="--", color="#7c3aed", alpha=0.85, label="ΔMx (ch4) [Nm]")
+        l5, = ax_m.plot(tf_plot, d_ch_p[:, 4], lw=1.2, ls="--", color="#db2777", alpha=0.85, label="ΔMy (ch5) [Nm]")
+        l6, = ax_m.plot(tf_plot, d_ch_p[:, 5], lw=1.2, ls="--", color="#0891b2", alpha=0.85, label="ΔMz (ch6) [Nm]")
+        ax_m.set_ylabel("ΔMoment [Nm]", color="#7c3aed", fontsize=8)
+        ax_m.tick_params(axis="y", labelcolor="#7c3aed", labelsize=8)
+
+        panel_num = row_idx + 1
+        glitch_note = " (saturation spikes clipped)" if force_data["has_glitch_clipped"] else ""
+        ax_f.set_title(f"{panel_num}. 6-Axis Force & Moment Sensor — Robot Push{glitch_note}", pad=22, fontweight="bold")
+        handles = [l1, l2, l3, l4, l5, l6]
+        ax_f.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=7.5, ncol=6, frameon=False)
+        ax_f.grid(True, alpha=0.25)
+        row_idx += 1
 
     # Draw T0 and radar event lines on all time-series panels
     for a_ in ax[:row_idx]:
@@ -824,6 +1085,8 @@ def main():
             a_.axvline(0.0, color="#008080", ls="-", lw=1.2, alpha=0.85)
             a_.text(0.0, a_.get_ylim()[1], "T0: Back Trigger (0.00s) ", color="#008080", rotation=90, va="top", ha="right", fontsize=7.5, fontweight="bold")
         for e in events:
+            if e["label"] == "ROBOT_PLAY":
+                continue
             ev_t = e["elapsed_s"] + t_shift
             lbl_str = f" {e['label']} ({ev_t:+.2f}s)" if (use_dummy_ref and e["label"] == "PUSH_START") else f" {e['label']}"
             a_.axvline(ev_t, color="k", ls="--", lw=1.0, alpha=0.8)
@@ -842,8 +1105,8 @@ def main():
         ax_xc.set_xlim(0.0, float(t_r[-1]))
         ax_xc.set_xlabel("Radar Time / Offset [s]")
         ax_xc.set_ylabel("Pearson r")
-        ax_xc.set_title(f"{row_idx + 1}. Cross-Correlation Offset Search")
-        ax_xc.legend(loc="upper left", fontsize=8)
+        ax_xc.set_title(f"{row_idx + 1}. Cross-Correlation Offset Search", pad=20, fontweight="bold")
+        ax_xc.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8, ncol=2, frameon=False)
         ax_xc.grid(True, alpha=0.25)
     else:
         ax[-1].set_xlabel("Time Relative to Dummy Back Trigger T0 [s]" if use_dummy_ref else "Radar Time [s]")
@@ -851,14 +1114,15 @@ def main():
     for a_ in ax:
         a_.tick_params(labelbottom=True)
 
-    plt.tight_layout()
+    plt.tight_layout(h_pad=1.5)
     png_suffix = "_sync_no_delay.png" if args.no_delay_comp else "_sync.png"
     out_png = base + png_suffix
-    plt.savefig(out_png, dpi=150)
-    img_dir = (PROJECT_ROOT / "Image") if (PROJECT_ROOT / "Image").exists() else (PROJECT_ROOT / "image")
+    plt.savefig(out_png, dpi=150, bbox_inches="tight")
+    img_root = (PROJECT_ROOT / "Image") if (PROJECT_ROOT / "Image").exists() else (PROJECT_ROOT / "image")
+    img_dir = img_root / "multi_sensor"
     img_dir.mkdir(parents=True, exist_ok=True)
     img_copy = img_dir / os.path.basename(out_png)
-    plt.savefig(img_copy, dpi=150)
+    plt.savefig(img_copy, dpi=150, bbox_inches="tight")
     print(f"Plot     : {out_png} (and {img_copy})")
 
     backend = plt.get_backend().lower()
