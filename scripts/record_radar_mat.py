@@ -298,6 +298,66 @@ def parse_args():
     return parser.parse_args()
 
 
+def _check_csv_file(path):
+    """Verify a CSV file exists, is non-empty, and has at least 1 data row beyond the header."""
+    if not path:
+        return False, "MISSING (no file created)"
+    p = Path(path)
+    if not p.exists():
+        return False, f"MISSING ({p.name})"
+    size_bytes = p.stat().st_size
+    if size_bytes == 0:
+        return False, f"EMPTY (0 bytes) — {p.name}"
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            non_empty_lines = sum(1 for line in f if line.strip())
+    except Exception as exc:
+        return False, f"UNREADABLE ({exc}) — {p.name}"
+    if non_empty_lines == 0:
+        return False, f"EMPTY (0 lines) — {p.name}"
+    if non_empty_lines == 1:
+        return False, f"HEADER ONLY (0 data rows) — {p.name}"
+    data_rows = non_empty_lines - 1
+    return True, f"{data_rows} data rows ({size_bytes / 1024:.1f} KB) — {p.name}"
+
+
+def verify_recorded_data(npz_path, total_frames, check_pressure, pressure_frame_path, pressure_imu_path):
+    """Print a post-recording integrity check verifying no file is missing, empty, or header-only."""
+    checks = []
+    p_npz = Path(npz_path)
+    if p_npz.exists() and p_npz.stat().st_size > 0 and total_frames > 0:
+        checks.append((
+            "Radar (.npz)",
+            True,
+            f"{total_frames} frames ({p_npz.stat().st_size / (1024 * 1024):.2f} MB) — {p_npz.name}",
+        ))
+    else:
+        checks.append(("Radar (.npz)", False, f"EMPTY/MISSING ({total_frames} frames)"))
+
+    if check_pressure:
+        ok, msg = _check_csv_file(pressure_frame_path)
+        checks.append(("Pressure Mat", ok, msg))
+        ok_imu, msg_imu = _check_csv_file(pressure_imu_path)
+        checks.append(("Pressure IMU", ok_imu, msg_imu))
+
+    all_ok = all(ok for _, ok, _ in checks)
+    print("\n" + "=" * 68)
+    print("POST-RECORDING DATA CHECK")
+    print("-" * 68)
+    for label, ok, msg in checks:
+        status = "OK  " if ok else "FAIL"
+        print(f"  [{status}] {label:<15}: {msg}")
+    print("-" * 68)
+    if all_ok:
+        print("  RESULT: ALL ENABLED SENSORS RECORDED VALID DATA.")
+    else:
+        failed = [label for label, ok, _ in checks if not ok]
+        print(f"  WARNING: CHECK FAILED FOR -> {', '.join(failed)}")
+        print("  (One or more files are missing, empty, or contain only a header row!)")
+    print("=" * 68)
+    return all_ok
+
+
 def main():
     args = parse_args()
     start_dt = datetime.datetime.now(datetime.timezone.utc)
@@ -588,6 +648,14 @@ def main():
             print(f"Cube Shape       : {frames_arr.shape} [frames, rx, chirps, samples]")
             print(f"Effective Rate   : {mean_fps:.2f} Hz over {duration_s:.2f} s ({len(events)} event markers)")
             print("=" * 68)
+
+            verify_recorded_data(
+                npz_path=npz_path,
+                total_frames=total_frames,
+                check_pressure=not args.no_pressure_sync,
+                pressure_frame_path=pressure_bridge.frame_path,
+                pressure_imu_path=pressure_bridge.imu_path,
+            )
 
 
 if __name__ == "__main__":

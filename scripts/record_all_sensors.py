@@ -715,6 +715,98 @@ def parse_args():
     return parser.parse_args()
 
 
+def _check_csv_file(path: Path | str | None) -> tuple[bool, str]:
+    """Verify a CSV file exists, is non-empty, and has at least 1 data row beyond the header."""
+    if not path:
+        return False, "MISSING (no file created)"
+    p = Path(path)
+    if not p.exists():
+        return False, f"MISSING ({p.name})"
+    size_bytes = p.stat().st_size
+    if size_bytes == 0:
+        return False, f"EMPTY (0 bytes) — {p.name}"
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            non_empty_lines = sum(1 for line in f if line.strip())
+    except Exception as exc:
+        return False, f"UNREADABLE ({exc}) — {p.name}"
+    if non_empty_lines == 0:
+        return False, f"EMPTY (0 lines) — {p.name}"
+    if non_empty_lines == 1:
+        return False, f"HEADER ONLY (0 data rows) — {p.name}"
+    data_rows = non_empty_lines - 1
+    return True, f"{data_rows} data rows ({size_bytes / 1024:.1f} KB) — {p.name}"
+
+
+def verify_recorded_data(
+    *,
+    npz_path: Path,
+    total_frames: int,
+    check_pressure: bool,
+    pressure_frame_path: str | None,
+    pressure_imu_path: str | None,
+    check_pose: bool,
+    ee_raw_path: Path,
+    ee_proc_path: Path | None,
+    check_force: bool,
+    gsv_raw_path: Path,
+    gsv_proc_path: Path | None,
+    check_preprocess: bool,
+) -> bool:
+    """Print a post-recording integrity check verifying no file is missing, empty, or header-only."""
+    checks: list[tuple[str, bool, str]] = []
+
+    # 1. Radar
+    if npz_path.exists() and npz_path.stat().st_size > 0 and total_frames > 0:
+        checks.append((
+            "Radar (.npz)",
+            True,
+            f"{total_frames} frames ({npz_path.stat().st_size / (1024 * 1024):.2f} MB) — {npz_path.name}",
+        ))
+    else:
+        checks.append(("Radar (.npz)", False, f"EMPTY/MISSING ({total_frames} frames)"))
+
+    # 2. Pressure Mat + IMU
+    if check_pressure:
+        ok, msg = _check_csv_file(pressure_frame_path)
+        checks.append(("Pressure Mat", ok, msg))
+        ok_imu, msg_imu = _check_csv_file(pressure_imu_path)
+        checks.append(("Pressure IMU", ok_imu, msg_imu))
+
+    # 3. UR10e EE Pose
+    if check_pose:
+        ok, msg = _check_csv_file(ee_raw_path)
+        checks.append(("EE Pose (raw)", ok, msg))
+        if check_preprocess:
+            ok_p, msg_p = _check_csv_file(ee_proc_path)
+            checks.append(("EE Pose (proc)", ok_p, msg_p))
+
+    # 4. GSV-86 Force
+    if check_force:
+        ok, msg = _check_csv_file(gsv_raw_path)
+        checks.append(("GSV Force (raw)", ok, msg))
+        if check_preprocess:
+            ok_p, msg_p = _check_csv_file(gsv_proc_path)
+            checks.append(("GSV Force (proc)", ok_p, msg_p))
+
+    all_ok = all(ok for _, ok, _ in checks)
+    print("\n" + "=" * 72)
+    print("POST-RECORDING DATA CHECK")
+    print("-" * 72)
+    for label, ok, msg in checks:
+        status = "OK  " if ok else "FAIL"
+        print(f"  [{status}] {label:<17}: {msg}")
+    print("-" * 72)
+    if all_ok:
+        print("  RESULT: ALL ENABLED SENSORS RECORDED VALID DATA.")
+    else:
+        failed = [label for label, ok, _ in checks if not ok]
+        print(f"  WARNING: CHECK FAILED FOR -> {', '.join(failed)}")
+        print("  (One or more files are missing, empty, or contain only a header row!)")
+    print("=" * 72)
+    return all_ok
+
+
 def main():
     args = parse_args()
 
@@ -1084,6 +1176,21 @@ def main():
                 print(f"Saved GSV Proc.  : {gsv_proc_path}")
             print(f"Duration / Rate  : {duration_s:.2f} s @ {mean_fps:.2f} Hz ({len(events)} event markers)")
             print("=" * 72)
+
+            verify_recorded_data(
+                npz_path=npz_path,
+                total_frames=total_frames,
+                check_pressure=not args.no_pressure,
+                pressure_frame_path=pressure_bridge.frame_path,
+                pressure_imu_path=pressure_bridge.imu_path,
+                check_pose=not args.no_pose,
+                ee_raw_path=ee_raw_path,
+                ee_proc_path=ee_proc_path,
+                check_force=not args.no_force,
+                gsv_raw_path=gsv_raw_path,
+                gsv_proc_path=gsv_proc_path,
+                check_preprocess=not args.no_preprocess,
+            )
 
 
 if __name__ == "__main__":
