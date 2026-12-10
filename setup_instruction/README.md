@@ -130,27 +130,35 @@ python scripts/record_all_sensors.py --no-pressure
 
 Every trial gets its own self-contained folder:
 ```text
-recordings/<YYYYMMDD_HHMMSS>/
+recordings/Trial<N>_<YYYYMMDD_HHMMSS>/
 ├── radar/   # Auto-filled: *_trial.npz, *_trial_meta.json
 ├── mat/     # Auto-filled: bed_recording_*.csv, *_imu.csv
 ├── force/   # Auto-filled: ee_pose_*.csv, gsv_six_axis_*.csv (+ *_processed_*.csv)
-└── dummy/   # Copy CrashSoft export (.csv or .xls) here from the dummy PC
+└── dummy/   # CrashSoft export (Trial<N>.xls or .csv) from the dummy PC
 ```
 
-1. **Copy the CrashSoft dummy file** (`.csv` or `.xls`) into `recordings/<YYYYMMDD_HHMMSS>/dummy/`.
+1. **Import the CrashSoft dummy file(s)** (`Trial<N>.xls` or `.csv`) into `recordings/Trial<N>_<YYYYMMDD_HHMMSS>/dummy/` (either manually or automatically with `import_dummy_data.py`):
+   ```bash
+   source .venv/bin/activate
+   python scripts/import_dummy_data.py            # moves Trial*.xls/.csv from repo root
+   # Or copy from USB/Downloads:
+   python scripts/import_dummy_data.py ~/Downloads --copy
+   ```
 2. **Run the universal post-processing script:**
    ```bash
    source .venv/bin/activate
 
-   # Automatically processes the latest trial folder in recordings/:
-   python synchronization/process_trial.py
+   # Interactive selector (choose trial number(s), 'all', or 'latest'):
+   python synchronization/scripts/process_trial.py
 
-   # Or process a specific trial folder:
-   python synchronization/process_trial.py recordings/20261127_161556 --no-show
+   # Or process non-interactively:
+   python synchronization/scripts/process_trial.py --latest --no-show
+   python synchronization/scripts/process_trial.py --all --no-show
+   python synchronization/scripts/process_trial.py recordings/Trial1_20261208_132854 --no-show
    ```
    * Auto-detects whichever sensors are present (gracefully skips missing ones).
    * Runs both the **3-sensor sync** (Radar + Dummy + Pressure Mat) and **2-sensor sync** (UR10e Pose + 6-Axis Force).
-   * Saves all synced archives, CSVs, JSON summaries, and PNG plots into **`synchronization/<YYYYMMDD_HHMMSS>/`** and copies the PNGs into **`Image/`**.
+   * Saves all synced archives, CSVs, JSON summaries, and PNG plots into **`synchronization/Trial<N>_<YYYYMMDD_HHMMSS>/`** and copies the PNGs into **`Image/multi_sensor/`** and **`Image/ee_force/`**.
 
 ---
 

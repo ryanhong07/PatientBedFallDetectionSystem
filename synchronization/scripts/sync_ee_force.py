@@ -2,8 +2,8 @@
 6-axis GSV force/torque recordings (standalone — does not touch radar/dummy/mat).
 
 Usage:
-    python synchronization/sync_ee_force.py
-    python synchronization/sync_ee_force.py --trial 0 --lag 0.0 --rate-hz 50 --cutoff-hz 2.5
+    python synchronization/scripts/sync_ee_force.py
+    python synchronization/scripts/sync_ee_force.py --trial 0 --lag 0.0 --rate-hz 50 --cutoff-hz 2.5
 """
 
 from __future__ import annotations
@@ -639,7 +639,7 @@ def main() -> None:
     parser.add_argument("--no-show", action="store_true", help="Save plot without opening interactive window")
     args = parser.parse_args()
 
-    project_root = Path(__file__).resolve().parent.parent
+    project_root = Path(__file__).resolve().parent.parent.parent
     if args.trial_dir is not None:
         t_dir = args.trial_dir if args.trial_dir.is_absolute() else (project_root / args.trial_dir)
         if not t_dir.exists():

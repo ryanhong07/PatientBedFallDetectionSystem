@@ -14,14 +14,14 @@ synchronization script, and writes all processed files & PNG plots into:
 
 Usage:
     # Interactive prompt: choose trial number(s), 'all', 'latest', or 'none'
-    python synchronization/process_trial.py
+    python synchronization/scripts/process_trial.py
 
     # Process a specific trial folder directly
-    python synchronization/process_trial.py recordings/Trial1_20261208_132854
+    python synchronization/scripts/process_trial.py recordings/Trial1_20261208_132854
 
     # Process all trials or just the latest non-interactively
-    python synchronization/process_trial.py --all --no-show
-    python synchronization/process_trial.py --latest --no-show
+    python synchronization/scripts/process_trial.py --all --no-show
+    python synchronization/scripts/process_trial.py --latest --no-show
 """
 
 from __future__ import annotations
@@ -32,9 +32,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SYNC_SCRIPTS_DIR = Path(__file__).resolve().parent
+SYNC_ROOT = SYNC_SCRIPTS_DIR.parent
+PROJECT_ROOT = SYNC_ROOT.parent
 RECORDINGS_ROOT = PROJECT_ROOT / "recordings"
-SYNC_ROOT = PROJECT_ROOT / "synchronization"
 
 LEGACY_DIRS = {
     "radar_recordings",
@@ -227,7 +228,7 @@ def process_one_trial(trial_dir: Path, args: argparse.Namespace, force_no_show: 
     if mods["radar"] and mods["dummy"]:
         cmd_3 = [
             sys.executable,
-            str(SYNC_ROOT / "sync_dummy_radar.py"),
+            str(SYNC_SCRIPTS_DIR / "sync_dummy_radar.py"),
             "--trial-dir", str(trial_dir),
             "--outdir", str(out_dir),
             "--time-ref", args.time_ref,
@@ -244,7 +245,7 @@ def process_one_trial(trial_dir: Path, args: argparse.Namespace, force_no_show: 
         if args.also_no_delay and not args.no_delay_comp:
             cmd_3_nodelay = [
                 sys.executable,
-                str(SYNC_ROOT / "sync_dummy_radar.py"),
+                str(SYNC_SCRIPTS_DIR / "sync_dummy_radar.py"),
                 "--trial-dir", str(trial_dir),
                 "--outdir", str(out_dir),
                 "--time-ref", args.time_ref,
@@ -260,7 +261,7 @@ def process_one_trial(trial_dir: Path, args: argparse.Namespace, force_no_show: 
     if mods["ee_pose"] and mods["gsv_force"]:
         cmd_2 = [
             sys.executable,
-            str(SYNC_ROOT / "sync_ee_force.py"),
+            str(SYNC_SCRIPTS_DIR / "sync_ee_force.py"),
             "--trial-dir", str(trial_dir),
             "--output-dir", str(out_dir),
             "--rate-hz", str(args.rate_hz),

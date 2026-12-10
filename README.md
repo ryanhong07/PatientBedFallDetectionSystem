@@ -22,10 +22,10 @@ It records up to **5 synchronized data streams** during every fall trial:
 | Folder | What's Inside |
 | :--- | :--- |
 | **[`setup_instruction/`](setup_instruction/README.md)** | Complete setup guide, `requirements.txt`, and bundled Linux `ifxradarsdk` wheel. |
-| **[`scripts/`](scripts/)** | Main live recorders:<br>• `record_all_sensors.py` — 4-sensor recorder + auto UR10e push (10 s auto-stop)<br>• `record_radar_mat.py` — Radar + Pressure Mat recorder (10 s auto-stop) |
-| **[`recordings/`](recordings/)** | Raw data organized **one folder per trial** (`recordings/<YYYYMMDD_HHMMSS>/{radar,mat,force,dummy}/`), plus older legacy folders. |
-| **[`synchronization/`](synchronization/README.md)** | Universal runner (`process_trial.py`), sync scripts (`sync_dummy_radar.py`, `sync_ee_force.py`), and per-trial outputs (`synchronization/<YYYYMMDD_HHMMSS>/`). |
-| **[`Image/`](Image/)** | Latest generated synchronization PNG plots and testbench photos. |
+| **[`scripts/`](scripts/)** | Main live recorders & utilities:<br>• `record_all_sensors.py` — 4-sensor recorder + auto UR10e push (10 s auto-stop + post-recording data check)<br>• `record_radar_mat.py` — Radar + Pressure Mat recorder (10 s auto-stop + post-recording data check)<br>• `check_connections.py` — Pre-flight check for all sensors and UR10e connection<br>• `import_dummy_data.py` — Auto-import CrashSoft `Trial<N>.xls/.csv` files into `recordings/Trial<N>_*/dummy/` |
+| **[`recordings/`](recordings/)** | Raw data organized **one folder per trial** (`recordings/Trial<N>_<YYYYMMDD_HHMMSS>/{radar,mat,force,dummy}/`). |
+| **[`synchronization/`](synchronization/README.md)** | Sync scripts in [`synchronization/scripts/`](synchronization/scripts/) (`process_trial.py`, `sync_dummy_radar.py`, `sync_ee_force.py`), per-trial outputs (`synchronization/Trial<N>_<YYYYMMDD_HHMMSS>/`), and legacy outputs (`synchronization/archive/`). |
+| **[`Image/`](Image/)** | Latest generated synchronization PNG plots (`Image/multi_sensor/`, `Image/ee_force/`) and archived plots (`Image/archive/`). |
 | **[`helpers/`](helpers/)** | Shared signal processing (`DopplerAlgo.py`, `DistanceAlgo.py`, `fft_spectrum.py`) and data loaders (`crashsoft_loader.py`, `pressure_loader.py`). |
 | **[`radar/`](radar/)** | Radar replay/visualization scripts (`replay_fall_radar.py`, `replay_pressure_sensor.py`) and original reference recorder. |
 | **[`pressure_sensor/`](pressure_sensor/PlottingScriptTUM/README.md)** | BedGuard live 4×5 heatmap GUI (`oob_plotter.py`) and hardware manual. |
@@ -70,8 +70,16 @@ python scripts/record_all_sensors.py --no-pressure
 python scripts/record_radar_mat.py
 ```
 
-### 3. Synchronize & Process Data
-*(After placing the CrashSoft dummy `.csv`/`.xls` file in `recordings/<YYYYMMDD_HHMMSS>/dummy/`)*
+### 3. Import Dummy Data & Synchronize
+*(Place CrashSoft `Trial<N>.xls`/`.csv` files in the repo root or pass a source folder, then import & sync)*
 ```bash
-python synchronization/process_trial.py
+# Optional: auto-import Trial<N>.xls/.csv into recordings/Trial<N>_*/dummy/
+python scripts/import_dummy_data.py
+
+# Interactive trial picker (select trial number(s), 'all', or 'latest'):
+python synchronization/scripts/process_trial.py
+
+# Non-interactive: process latest trial or all trials
+python synchronization/scripts/process_trial.py --latest --no-show
+python synchronization/scripts/process_trial.py --all --no-show
 ```

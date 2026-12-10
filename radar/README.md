@@ -1,12 +1,12 @@
 # Radar Signal Processing Guide (`scripts/`)
 
-This guide explains—step by step and in plain English—how the raw 60 GHz radar numbers recorded by [`record_fall_radar.py`](record_fall_radar.py) are processed into the **blue `Radar MTI motion energy` line** in Chart 1 of [`sync_dummy_radar.py`](../../synchronization/sync_dummy_radar.py) (as well as the Range-Doppler plots in [`replay_fall_radar.py`](replay_fall_radar.py)).
+This guide explains—step by step and in plain English—how the raw 60 GHz radar numbers recorded by [`record_fall_radar.py`](scripts/record_fall_radar.py) are processed into the **blue `Radar MTI motion energy` line** in Chart 1 of [`sync_dummy_radar.py`](../synchronization/scripts/sync_dummy_radar.py) (as well as the Range-Doppler plots in [`replay_fall_radar.py`](scripts/replay_fall_radar.py)).
 
 ---
 
 ## 1. What Is Inside the Raw Radar Data?
 
-When [`record_fall_radar.py`](record_fall_radar.py) records a trial, it saves the raw unprocessed data cube `frames` inside `recordings/radar_recordings/<trial>.npz` with shape:
+When [`record_fall_radar.py`](scripts/record_fall_radar.py) records a trial, it saves the raw unprocessed data cube `frames` inside `recordings/radar_recordings/<trial>.npz` with shape:
 
 ```plaintext
 (N_frames, 3, 64, 128)   # Example (20261113_154906): (190, 3, 64, 128)
@@ -22,7 +22,7 @@ Think of each dimension like this:
 
 ## 2. Step-by-Step: From Raw Data Cube to the Blue Line
 
-Inside `radar_motion_energy()` and `zscore_log()` in [`sync_dummy_radar.py`](../../synchronization/sync_dummy_radar.py), each frame goes through **6 simple steps**:
+Inside `radar_motion_energy()` and `zscore_log()` in [`sync_dummy_radar.py`](../synchronization/scripts/sync_dummy_radar.py), each frame goes through **6 simple steps**:
 
 ```
 Raw Chirp (128 samples)
@@ -73,7 +73,7 @@ Finally, we convert `E` into a unitless score so it fits on Chart 1 alongside th
 
 ## 3. Bonus: How `replay_fall_radar.py` Goes One Step Further (Micro-Doppler)
 
-While [`sync_dummy_radar.py`](../../synchronization/sync_dummy_radar.py) collapses each frame into a single 1D energy curve (`E`) for timeline alignment, [`replay_fall_radar.py`](replay_fall_radar.py) runs a **second FFT across the 64 chirps** (`DopplerAlgo`):
+While [`sync_dummy_radar.py`](../synchronization/scripts/sync_dummy_radar.py) collapses each frame into a single 1D energy curve (`E`) for timeline alignment, [`replay_fall_radar.py`](scripts/replay_fall_radar.py) runs a **second FFT across the 64 chirps** (`DopplerAlgo`):
 * **1st FFT** (along the 128 samples) $\rightarrow$ **Distance from ceiling** (`0` to `3.84 m`).
 * **2nd FFT** (along the 64 chirps) $\rightarrow$ **Radial velocity** (`-4.0 m/s` moving up toward ceiling to `+4.0 m/s` falling down toward floor).
 

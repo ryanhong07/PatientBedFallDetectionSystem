@@ -12,7 +12,7 @@ Usage:
     # Preview without moving/copying anything
     python scripts/import_dummy_data.py ~/Downloads --dry-run
 
-    # Transfer AND immediately run synchronization/process_trial.py on imported trials
+    # Transfer AND immediately run synchronization/scripts/process_trial.py on imported trials
     python scripts/import_dummy_data.py --process
 """
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RECORDINGS_ROOT = PROJECT_ROOT / "recordings"
-SYNC_RUNNER = PROJECT_ROOT / "synchronization" / "process_trial.py"
+SYNC_RUNNER = PROJECT_ROOT / "synchronization" / "scripts" / "process_trial.py"
 
 DUMMY_FILE_RE = re.compile(r"^trial[_\-\s]?(\d+)\.(xls|xlsx|csv)$", re.IGNORECASE)
 TRIAL_DIR_RE = re.compile(r"^trial(\d+)_", re.IGNORECASE)
@@ -82,7 +82,7 @@ def main() -> None:
     parser.add_argument(
         "--process",
         action="store_true",
-        help="Run synchronization/process_trial.py on each imported trial afterward",
+        help="Run synchronization/scripts/process_trial.py on each imported trial afterward",
     )
     args = parser.parse_args()
 
