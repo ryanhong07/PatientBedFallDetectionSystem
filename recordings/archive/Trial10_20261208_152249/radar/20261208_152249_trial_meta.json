@@ -1,0 +1,130 @@
+{
+  "trial_tag": "trial",
+  "notes": "",
+  "recording_start_utc_iso": "2026-12-08T14:22:49.423265+00:00",
+  "recording_start_utc_s": 1796739770.1215582,
+  "npz_file": "20261208_152249_trial.npz",
+  "total_frames": 192,
+  "duration_s": 9.5305,
+  "mean_fps_hz": 20.041,
+  "frames_shape": [
+    192,
+    3,
+    64,
+    128
+  ],
+  "frames_axes": [
+    "frame",
+    "rx_antenna",
+    "chirp",
+    "sample"
+  ],
+  "setup_geometry": {
+    "mount_type": "ceiling_top_down",
+    "ceiling_to_floor_m": 2.5,
+    "fall_side": "left_side_of_bed_forward_from_sitting"
+  },
+  "sensor": {
+    "sdk_version": "3.6.4+4b4a6245",
+    "sensor_type": "RadarSensor.BGT60TR13C",
+    "board_uuid": "00323353-4834-4a57-3234-303131303433",
+    "num_rx_antennas": 3
+  },
+  "radar_config": {
+    "frame_rate_hz": 20.0,
+    "frame_repetition_time_s": 0.05,
+    "num_chirps_per_frame": 64,
+    "num_samples_per_chirp": 128,
+    "chirp_repetition_time_s": 0.00030970294028520584,
+    "start_frequency_Hz": 59250864768.0,
+    "end_frequency_Hz": 61749135232.0,
+    "bandwidth_Hz": 2498270464.0,
+    "center_frequency_Hz": 60500000000.0,
+    "sample_rate_Hz": 2000000.0,
+    "rx_mask": 7,
+    "tx_mask": 1,
+    "tx_power_level": 31,
+    "if_gain_dB": 33,
+    "lp_cutoff_Hz": 500000,
+    "hp_cutoff_Hz": 80000
+  },
+  "actual_metrics": {
+    "max_range_m": 3.8399999141693115,
+    "range_resolution_m": 0.05999999865889549,
+    "max_speed_m_s": 4.0,
+    "speed_resolution_m_s": 0.125,
+    "center_frequency_Hz": 60500000000.0
+  },
+  "sequence_dump": [
+    {
+      "loop": {
+        "sub_sequence": [
+          {
+            "loop": {
+              "sub_sequence": [
+                {
+                  "chirp": {
+                    "start_frequency_Hz": 59250864768.0,
+                    "end_frequency_Hz": 61749135232.0,
+                    "sample_rate_Hz": 2000000.0,
+                    "num_samples": 128,
+                    "rx_mask": 7,
+                    "tx_mask": 1,
+                    "tx_power_level": 31,
+                    "lp_cutoff_Hz": 500000,
+                    "hp_cutoff_Hz": 80000,
+                    "if_gain_dB": 33
+                  }
+                }
+              ],
+              "num_repetitions": 64,
+              "repetition_time_s": 0.00030970294028520584
+            }
+          }
+        ],
+        "num_repetitions": 0,
+        "repetition_time_s": 0.05000000074505806
+      }
+    }
+  ],
+  "events": [
+    {
+      "label": "ROBOT_PLAY",
+      "key": "auto",
+      "frame_idx": 28,
+      "timestamp_utc_s": 1796739772.0148978,
+      "timestamp_iso": "2026-12-08T14:22:52.014898+00:00",
+      "elapsed_s": 1.89334
+    },
+    {
+      "label": "PUSH_START",
+      "key": "p",
+      "frame_idx": 43,
+      "timestamp_utc_s": 1796739772.7310872,
+      "timestamp_iso": "2026-12-08T14:22:52.731087+00:00",
+      "elapsed_s": 2.609529
+    }
+  ],
+  "pressure_recording": {
+    "frame_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/mat/bed_recording_2026-12-08_15-22-50.csv",
+    "imu_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/mat/bed_recording_2026-12-08_15-22-50_imu.csv",
+    "started_utc_s": 1796739770.1215608,
+    "started_radar_elapsed_s": 0.0
+  },
+  "ee_pose_recording": {
+    "raw_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/force/ee_pose_20261208_152249.csv",
+    "processed_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/force/ee_pose_processed_20261208_152249.csv",
+    "rows": 487,
+    "started_utc_s": 1796739770.5471463,
+    "started_radar_elapsed_s": 0.425589
+  },
+  "gsv_force_recording": {
+    "raw_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/force/gsv_six_axis_20261208_152249.csv",
+    "processed_csv": "/home/ky/PatientBedFallDetectionSystem/recordings/Trial10_20261208_152249/force/gsv_six_axis_processed_20261208_152249.csv",
+    "rows": 486,
+    "port": "/dev/serial/by-id/usb-ME-Messsysteme_GmbH_GSV-8_Communication_21256027-if00",
+    "baudrate": 230400,
+    "started_utc_s": 1796739770.608521,
+    "started_radar_elapsed_s": 0.486963
+  }
+}
