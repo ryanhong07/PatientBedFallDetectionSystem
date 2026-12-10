@@ -20,6 +20,7 @@ radar/radar_sdk/
 ROS2_UR10/
 output/
 # Data recordings
+recordings/archive
 # Auto-generated CrashSoft dummy CSVs (keep source .xls files & .gitkeep tracked)
 recordings/*/dummy/*.csv
 
