@@ -33,6 +33,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from helpers.crashsoft_loader import load_crashsoft, group_triaxial, convert_excel_to_csv
 from helpers.pressure_loader import load_pressure_recording
 
+BROKEN_DUMMY_SENSORS = ("A496271",)
+
 
 # ---------------------------------------------------------------------------
 # Radar side
@@ -1088,11 +1090,17 @@ def main():
     # Dummy Resultant Accelerations (filtered for low-g noise)
     ax_d = ax[row_idx]
     triax_plot = filter_dummy_triax_for_plot(triax_arr, dummy.fs_hz)
-    for k, name in enumerate(triax_names):
+    plot_triax = [
+        (k, name) for k, name in enumerate(triax_names)
+        if not any(broken in name for broken in BROKEN_DUMMY_SENSORS)
+    ]
+    for k, name in plot_triax:
         ax_d.plot(dummy.time_s + offset + t_shift, triax_plot[k], lw=1.0, label=name)
     if has_long_push_to_impact:
         ax_d.set_yscale("symlog", linthresh=0.1, linscale=0.5)
-        y_top = max(float(np.nanmax(triax_arr)) * 1.4, 2.0)
+        plotted_idx = [k for k, _ in plot_triax]
+        y_max_src = triax_arr[plotted_idx] if plotted_idx else triax_arr
+        y_top = max(float(np.nanmax(y_max_src)) * 1.4, 2.0)
         ax_d.set_ylim(0.0, y_top)
         ticks = [tk for tk in (0, 0.1, 1, 10, 100) if tk <= y_top]
         ax_d.set_yticks(ticks)
@@ -1103,9 +1111,9 @@ def main():
     ax_d.set_xlim(x_min, x_max)
     ax_d.set_ylabel("Dummy |a| [g]\n(log scale)" if has_long_push_to_impact else "Dummy |a| [g]")
     panel_num = row_idx + 1
-    d_pad = 30 if len(triax_names) > 3 else 20
-    ax_d.set_title(f"{panel_num}. Crash-Test Dummy — Body Acceleration", pad=d_pad, fontweight="bold")
-    if len(triax_names) <= 12:
+    d_pad = 30 if len(plot_triax) > 3 else 20
+    ax_d.set_title(f"{panel_num}. Crash-Test Dummy — Head and Thorax Acceleration", pad=d_pad, fontweight="bold")
+    if len(plot_triax) <= 12:
         ax_d.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=7.5, ncol=3, frameon=False)
     ax_d.grid(True, alpha=0.25)
     row_idx += 1

@@ -166,7 +166,7 @@ A 4-to-5 panel visual verification plot aligned by default on **`Time Relative t
   * **Pink shaded curve (`-dP/dt`)**: Derived negative time derivative of `total_raw` (`counts/s`), typically showing **Peak 1** (torso leaning forward) and **Peak 2** (sliding off the mattress edge).
 * **Panel 3 — `Under-Mattress IMUs — Mattress Vibration & Tilt`**:
   Plots the derived linear acceleration deviation (`|a - a_rest|` in $\text{m/s}^2$) and angular velocity (`|ω| × 10` in $\text{rad/s}$, scaled by `10×` purely for visibility on the same Y-axis) from the 2 IMUs built into the mat underneath the mattress, capturing mattress decompression when the dummy slips off the edge.
-* **Panel 4 — `Crash-Test Dummy — Body Acceleration`**:
+* **Panel 4 — `Crash-Test Dummy — Head and Thorax Acceleration`**:
   Plots the unclipped resultant $|a|$ in $g$ on a **symmetric log (`symlog`)** Y-axis (`0, 0.1, 1, 10, 100 g`) so gentle leaning (`0.1–0.4 g`), the drop (`~1 g`), and the floor crash are all clearly visible together.
 * **Panel 5 — `6-Axis Force & Moment Sensor — Robot Push`** *(shown when GSV-86 force CSV is present)*:
   Plots low-pass filtered `ΔFx, ΔFy, ΔFz` [N] and `ΔMx, ΔMy, ΔMz` [Nm] relative to the pre-motion resting baseline.
