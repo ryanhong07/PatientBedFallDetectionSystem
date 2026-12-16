@@ -122,13 +122,21 @@ def radar_downward_fall_energy(
 # ---------------------------------------------------------------------------
 # Dummy side
 # ---------------------------------------------------------------------------
+def _healthy_dummy_data(dummy):
+    keep = [
+        i for i, n in enumerate(dummy.names)
+        if not any(b in n for b in BROKEN_DUMMY_SENSORS)
+    ]
+    return dummy.data_g[keep] if keep else dummy.data_g
+
+
 def dummy_activity(dummy, window_s, baseline_s=0.3):
     """
-    Deviation of all accelerometer channels from their resting value, combined over
+    Deviation of healthy accelerometer channels from their resting value, combined over
     channels, then moving-RMS over 'window_s' (= radar frame period).
     Returns (t, activity) decimated to ~1 kHz.
     """
-    t, a = dummy.time_s, dummy.data_g
+    t, a = dummy.time_s, _healthy_dummy_data(dummy)
     fs = dummy.fs_hz
     n_base = max(10, int(baseline_s * fs))
     base = np.median(a[:, :n_base], axis=1, keepdims=True)
@@ -270,6 +278,168 @@ def xcorr_pressure_dummy(t_p, p_act, t_d, d_act, lag_min=0.0, lag_max=None, step
         scores[i] = np.corrcoef(p_interp, d_sub)[0, 1]
     best = int(np.nanargmax(scores))
     return float(lags[best]), float(scores[best]), lags, scores
+
+
+def estimate_force_guided_xcorr_offset(
+    t_r,
+    radar_E,
+    radar_down_E,
+    dummy,
+    t_dummy_impact,
+    peak_dummy_g,
+    force_contact_s,
+    robot_move_s=None,
+    pressure=None,
+    pressure_offset=None,
+    search_before_s=4.5,
+    search_after_s=2.5,
+    step_s=0.005,
+):
+    """
+    Estimate CrashSoft T0 in radar time (t_radar = t_dummy + offset_s) using
+    multi-sensor cross-correlation inside a window around GSV force/moment onset
+    [force_contact_s - search_before_s, force_contact_s + search_after_s], without
+    requiring a manual PUSH_START keypress or snapping T0 directly to force_contact_s.
+
+    Works uniformly for early software triggers, late software triggers, and
+    hardware back-contact triggers across both fall and non-fall trials.
+    """
+    acc_full = _healthy_dummy_data(dummy)
+    t_full = dummy.time_s
+    fs = dummy.fs_hz
+
+    dec = max(1, int(round(fs / 1000.0)))
+    t_d = t_full[::dec]
+    acc = acc_full[:, ::dec]
+    fs_d = 1.0 / float(np.median(np.diff(t_d)))
+
+    # Edge-padded 50 ms smoothing to suppress 1-LSB ADC quantization chatter
+    w50 = max(3, int(round(0.05 * fs_d)) | 1)
+    pad50 = w50 // 2
+    ker50 = np.ones(w50, dtype=np.float64) / float(w50)
+    sm = np.vstack([
+        np.convolve(np.pad(acc[k], (pad50, pad50), mode="edge"), ker50, mode="valid")
+        for k in range(acc.shape[0])
+    ])
+
+    # 1. Dynamic dummy activity: |da/dt| (100 ms span) + high-frequency RMS.
+    #    Returns to zero whenever the dummy stops moving (unlike static gravity tilt).
+    span = max(2, int(round(0.10 * fs_d)))
+    half = span // 2
+    dadt = np.linalg.norm(sm[:, span:] - sm[:, :-span], axis=0) / (span / fs_d)
+    hf = np.linalg.norm(acc - sm, axis=0)
+    hf_sm = np.convolve(np.pad(hf, (pad50, pad50), mode="edge"), ker50, mode="valid")[half : len(t_d) - half]
+    t_dyn = t_d[half : len(t_d) - half]
+    d_dyn = dadt + 4.0 * hf_sm
+
+    if peak_dummy_g >= 7.0:
+        if t_dummy_impact >= 7.5:
+            ref_m = t_dyn < 7.0
+            cap = float(np.percentile(d_dyn[ref_m], 99.0)) * 1.5 if np.any(ref_m) else 5.0
+        else:
+            ref_m = t_dyn < max(0.5, t_dummy_impact - 0.08)
+            cap = float(np.percentile(d_dyn[ref_m], 99.0)) * 3.5 if np.any(ref_m) else 10.0
+        d_dyn_clip = np.minimum(d_dyn, cap)
+    else:
+        d_dyn_clip = d_dyn
+
+    # 2. Cumulative dummy tilt from initial rest (matches mattress cumulative weight unloading)
+    n_init = max(5, int(round(0.08 * fs_d)))
+    dev_tilt = np.linalg.norm(sm - np.median(sm[:, :n_init], axis=1, keepdims=True), axis=0)
+    if peak_dummy_g >= 7.0 and t_dummy_impact >= 7.5:
+        idx_cut = int(np.searchsorted(t_d, t_dummy_impact - 0.15))
+        if idx_cut > 10:
+            dev_tilt = np.where(np.arange(len(t_d)) < idx_cut, dev_tilt, dev_tilt[idx_cut])
+    dev_tilt = np.minimum(dev_tilt, 1.8)
+    ztilt = (dev_tilt - np.mean(dev_tilt)) / (np.std(dev_tilt) + 1e-9)
+
+    zr = zscore_log(radar_E)
+    has_radar_fall_burst = (
+        float(np.max(radar_down_E)) > 12.0 * float(np.median(radar_down_E) + 1e-6)
+        and float(np.max(radar_down_E)) > 10.0
+    )
+    zdn = zscore_log(radar_down_E)
+    zd = zscore_log(d_dyn_clip)
+
+    has_p = (pressure is not None) and (pressure_offset is not None) and (len(pressure.time_s) >= 10)
+    zunl = None
+    if has_p:
+        zp = zscore_log(pressure.activity)
+        tp_radar = pressure.time_s + float(pressure_offset)
+        unload_curve = np.maximum(0.0, float(pressure.total_load[0]) - pressure.total_load)
+        if np.std(unload_curve) > 1.0:
+            zunl = (unload_curve - np.mean(unload_curve)) / (np.std(unload_curve) + 1e-9)
+
+    lo_lag = float(force_contact_s) - search_before_s
+    hi_lag = float(force_contact_s) + search_after_s
+    lags = np.arange(lo_lag, hi_lag + step_s * 0.5, step_s)
+    scores = np.full(len(lags), np.nan, dtype=np.float64)
+
+    for i, lag in enumerate(lags):
+        qr = t_r - lag
+        vr = (qr >= t_dyn[0]) & (qr <= t_dyn[-1])
+        if np.count_nonzero(vr) < 60:
+            continue
+        di_r = np.interp(qr[vr], t_dyn, zd)
+        if np.std(di_r) < 1e-6:
+            continue
+        c_r = float(np.corrcoef(zr[vr], di_r)[0, 1])
+        c_dn = float(np.corrcoef(zdn[vr], di_r)[0, 1]) if has_radar_fall_burst else c_r
+
+        if has_p:
+            qp = tp_radar - lag
+            vp = (qp >= t_dyn[0]) & (qp <= t_dyn[-1])
+            if np.count_nonzero(vp) >= 35:
+                di_p = np.interp(qp[vp], t_dyn, zd)
+                c_p = float(np.corrcoef(zp[vp], di_p)[0, 1]) if np.std(di_p) > 1e-6 else 0.0
+                if zunl is not None:
+                    ti_p = np.interp(qp[vp], t_d, ztilt)
+                    c_u = float(np.corrcoef(zunl[vp], ti_p)[0, 1]) if np.std(ti_p) > 1e-6 else 0.0
+                else:
+                    c_u = c_p
+                scores[i] = 0.25 * c_r + 0.20 * c_dn + 0.30 * c_p + 0.25 * c_u
+                continue
+        scores[i] = 0.55 * c_r + 0.45 * c_dn
+
+    if np.all(np.isnan(scores)):
+        return float(force_contact_s), 0.0, float(force_contact_s), False, lags, scores
+
+    best_idx = int(np.nanargmax(scores))
+    xc_offset = float(lags[best_idx])
+    xc_score = float(scores[best_idx])
+
+    # Fine lock using the FIRST floor-impact strike when a fall crash occurs inside the radar window
+    refined_offset = xc_offset
+    impact_refined = False
+    first_imp_mask = np.max(np.abs(acc_full), axis=0) >= max(7.0, 0.35 * peak_dummy_g)
+    t_first_impact = float(t_full[int(np.argmax(first_imp_mask))]) if np.any(first_imp_mask) else t_dummy_impact
+    est_imp_radar = xc_offset + t_first_impact
+    if peak_dummy_g >= 7.0 and has_radar_fall_burst and (est_imp_radar <= float(t_r[-1]) + 0.35):
+        p_exit_radar = None
+        if has_p and pressure.events.get("bed_exit_complete_s") is not None:
+            cand_exit = float(pressure.events["bed_exit_complete_s"]) + float(pressure_offset)
+            if cand_exit < float(t_r[-1]) - 0.5:
+                p_exit_radar = cand_exit
+        t_min_search = max((robot_move_s or force_contact_s) + 1.0, est_imp_radar - 0.85)
+        t_max_search = min(
+            float(t_r[-1]),
+            est_imp_radar + 0.85,
+            (p_exit_radar + 0.50) if p_exit_radar is not None else float(t_r[-1]),
+        )
+        m_dn = (t_r >= t_min_search) & (t_r <= t_max_search)
+        if np.any(m_dn) and float(np.max(radar_down_E[m_dn])) > 10.0:
+            win_idx = np.nonzero(m_dn)[0]
+            pk_val = float(np.max(radar_down_E[win_idx]))
+            # First prominent downward-velocity peak (>=60% of window max) marks free-fall just before 1st impact
+            prom = win_idx[radar_down_E[win_idx] >= 0.60 * pk_val]
+            idx_pk = int(prom[0]) if len(prom) else int(win_idx[int(np.argmax(radar_down_E[win_idx]))])
+            t_r_imp = float(t_r[idx_pk]) + 0.05
+            imp_offset = t_r_imp - t_first_impact
+            if abs(imp_offset - xc_offset) <= 0.75:
+                refined_offset = float(imp_offset)
+                impact_refined = True
+
+    return refined_offset, xc_score, xc_offset, impact_refined, lags, scores
 
 
 def detect_force_contact_radar_s(trial_dir, meta):
@@ -693,14 +863,19 @@ def main():
     radar_down_E = radar_downward_fall_energy(frames, rng_res, max_speed, rmin_m=1.2, rmax_m=rmax or 2.5)
     t_d_act, d_act = dummy_activity(dummy, frame_T)
 
-    # Detect if dummy recording has a massive floor-impact shock (>20g) after >1.5s of push/tipping
-    dummy_peak_per_sample = np.max(np.abs(dummy.data_g), axis=0)
+    # Detect if dummy recording has a floor-impact shock (>=7g) after >1.5s of push/tipping
+    healthy_dummy_g = _healthy_dummy_data(dummy)
+    dummy_peak_per_sample = np.max(np.abs(healthy_dummy_g), axis=0)
     impact_sample_idx = int(np.argmax(dummy_peak_per_sample))
     t_dummy_impact = float(dummy.time_s[impact_sample_idx])
     peak_dummy_g = float(dummy_peak_per_sample[impact_sample_idx])
-    has_long_push_to_impact = (t_dummy_impact > 1.5) and (peak_dummy_g > 20.0)
+    has_long_push_to_impact = (t_dummy_impact > 1.5) and (peak_dummy_g >= 7.0)
+    has_radar_fall_burst = (
+        float(np.max(radar_down_E)) > 12.0 * float(np.median(radar_down_E) + 1e-6)
+        and float(np.max(radar_down_E)) > 10.0
+    )
 
-    # Pre-impact tipping activity (clips the 100+ g floor shock so it doesn't blind tipping correlation)
+    # Pre-impact tipping activity (clips the floor shock so it doesn't blind tipping correlation)
     d_act_tipping = np.copy(d_act)
     if has_long_push_to_impact:
         pre_mask = t_d_act < (t_dummy_impact - 0.08)
@@ -712,6 +887,18 @@ def main():
     push_start = next((e["elapsed_s"] for e in events if e["label"] == "PUSH_START"), None)
     landed_floor = next((e["elapsed_s"] for e in events if e["label"] == "LANDED_FLOOR"), None)
     co_trig_p_start = linked_p_meta.get("started_radar_elapsed_s")
+
+    # Known laptop co-trigger offset for Pressure Mat (independent of Dummy)
+    known_pressure_offset = None
+    if pressure is not None:
+        if args.pressure_offset is not None:
+            known_pressure_offset = float(args.pressure_offset)
+        elif co_trig_p_start is not None:
+            radar_start_utc = meta.get("recording_start_utc_s")
+            if radar_start_utc is not None and abs(pressure.t0_utc_s - float(radar_start_utc)) < 30.0:
+                known_pressure_offset = float(pressure.t0_utc_s - float(radar_start_utc))
+            else:
+                known_pressure_offset = float(co_trig_p_start)
 
     result = {
         "radar_npz": os.path.basename(radar_path),
@@ -726,64 +913,42 @@ def main():
         force_contact_s = None
 
     dummy_onset_s = detect_dummy_motion_onset_s(t_d_act, d_act)
-    software_trigger_mode = (dummy_onset_s is not None and dummy_onset_s >= 0.35)
 
     if args.offset is not None:
         offset = args.offset
         result.update(method="manual")
     elif force_contact_s is not None:
-        # If dummy was flat for >= 0.35s after CrashSoft T0=0 (software trigger pressed early),
-        # align dummy first motion onset (dummy_onset_s) to force_contact_s instead of T0=0.
-        if software_trigger_mode:
-            anchor_offset = float(force_contact_s - dummy_onset_s)
-        else:
-            anchor_offset = float(force_contact_s)
-
-        # Fine cross-correlation refinement within +/-0.25s of hardware GSV force contact
-        xc_lo = min(0.0, anchor_offset - 0.5)
-        xc_hi = max(float(t_r[-1]), anchor_offset + 0.5)
-        _, _, lags, scores = xcorr_offset(t_r, radar_E, t_d_act, d_act_tipping, xc_lo, xc_hi)
-        anchor_r = float(np.interp(anchor_offset, lags, np.nan_to_num(scores, nan=0.0)))
-        fine_lo = anchor_offset - 0.25
-        fine_hi = anchor_offset + 0.25
-        in_fine = (lags >= fine_lo) & (lags <= fine_hi) & ~np.isnan(scores)
-        fine_shift_s = 0.0
-        if np.any(in_fine):
-            fine_idx = int(np.nanargmax(np.where(in_fine, scores, np.nan)))
-            cand_offset, cand_r = float(lags[fine_idx]), float(scores[fine_idx])
-            if cand_r >= 0.40 and cand_r > anchor_r + 0.02:
-                offset = cand_offset
-                score = cand_r
-                fine_shift_s = offset - anchor_offset
-            else:
-                offset = anchor_offset
-                score = anchor_r
-        else:
-            offset = anchor_offset
-            score = anchor_r
-
-        contact_radar_s = offset + (dummy_onset_s if software_trigger_mode else 0.0)
-        human_delay_s = float(push_start - contact_radar_s) if push_start is not None else 0.0
+        offset, score, xc_offset, impact_locked, lags, scores = estimate_force_guided_xcorr_offset(
+            t_r=t_r,
+            radar_E=radar_E,
+            radar_down_E=radar_down_E,
+            dummy=dummy,
+            t_dummy_impact=t_dummy_impact,
+            peak_dummy_g=peak_dummy_g,
+            force_contact_s=force_contact_s,
+            robot_move_s=robot_move_s,
+            pressure=pressure,
+            pressure_offset=known_pressure_offset,
+        )
+        human_delay_s = float(push_start - force_contact_s) if push_start is not None else 0.0
         c_src = (force_data or {}).get("contact_source") or "force"
-        trig_note = (
-            f" [software trigger: dummy onset at t_dummy={dummy_onset_s:.3f}s -> offset={offset:+.3f}s]"
-            if software_trigger_mode else ""
-        )
+        method_name = "force_guided_xcorr_impact_refined" if impact_locked else "force_guided_xcorr"
+        imp_note = f", impact-refined from {xc_offset:+.3f}s" if impact_locked else ""
         print(
-            f"Sync   (Radar<->Dummy): GSV {c_src} contact={force_contact_s:.3f}s, "
-            f"fine xcorr shift={fine_shift_s:+.3f}s (r={score:.3f}) -> contact={contact_radar_s:.3f}s in radar time"
-            f"{trig_note} (robot move={robot_move_s:.3f}s"
-            + (f", PUSH_START={push_start:.3f}s -> reaction={human_delay_s:+.3f}s" if push_start is not None else "")
-            + f", impact {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s)"
+            f"Sync   (Radar<->Dummy): GSV {c_src} contact={force_contact_s:.3f}s -> "
+            f"multi-sensor xcorr T0={offset:+.3f}s (r={score:.3f}{imp_note}, "
+            f"T0-contact={offset - force_contact_s:+.3f}s, robot move={robot_move_s:.3f}s"
+            + (f", PUSH_START={push_start:.3f}s" if push_start is not None else "")
+            + f", peak {peak_dummy_g:.1f}g at t_dummy={t_dummy_impact:.3f}s)"
         )
-        base_method = "force_contact_software_trigger" if software_trigger_mode else "force_contact_anchor"
         result.update(
-            method=(base_method + "_xcorr_refined") if abs(fine_shift_s) > 1e-4 else base_method,
-            software_trigger_detected=bool(software_trigger_mode),
+            method=method_name,
             dummy_motion_onset_s=round(float(dummy_onset_s), 4) if dummy_onset_s is not None else None,
             force_contact_source=c_src,
             force_contact_radar_s=round(float(force_contact_s), 4),
-            force_fine_xcorr_shift_s=round(fine_shift_s, 4),
+            xcorr_offset_s=round(float(xc_offset), 4),
+            impact_refined=bool(impact_locked),
+            trigger_minus_force_contact_s=round(float(offset - force_contact_s), 4),
             robot_move_radar_s=round(robot_move_s, 4) if robot_move_s is not None else None,
             push_start_radar_s=round(float(push_start), 4) if push_start is not None else None,
             human_reaction_delay_s=round(human_delay_s, 4) if push_start is not None else None,
@@ -919,7 +1084,7 @@ def main():
         p_events_radar = {}
         p_events_dummy = {}
         for k, v in pressure.events.items():
-            if k.endswith("_s") and k != "unloading_duration_s" and isinstance(v, (int, float)):
+            if k.endswith("_s") and not k.endswith("_per_s") and k != "unloading_duration_s" and isinstance(v, (int, float)):
                 p_events_radar[k.replace("_s", "_radar_s")] = round(float(v + pressure_offset), 3)
                 p_events_dummy[k.replace("_s", "_dummy_s")] = round(float(v + pressure_offset - offset), 3)
 
@@ -1019,7 +1184,8 @@ def main():
     show_xcorr_panel = (lags is not None) and (result.get("method") == "xcorr")
     n_rows = (4 if has_p else 2) + (1 if has_f else 0) + (1 if show_xcorr_panel else 0)
     use_dummy_ref = (args.time_ref == "dummy")
-    plot_zero_radar_s = (offset + dummy_onset_s) if (software_trigger_mode and args.offset is None and force_contact_s is not None) else offset
+    use_force_t0 = (force_contact_s is not None) and (args.offset is None)
+    plot_zero_radar_s = float(force_contact_s) if use_force_t0 else float(offset)
     t_shift = -plot_zero_radar_s if use_dummy_ref else 0.0
     fig, ax = plt.subplots(
         n_rows, 1, figsize=(13, 3.0 * n_rows),
@@ -1028,7 +1194,10 @@ def main():
     x_min, x_max = float(t_r[0] + t_shift), float(t_r[-1] + t_shift)
 
     # Panel 0: Aligned Normalized Activity Signals
-    ax[0].plot(t_r + t_shift, zscore_log(radar_down_E), lw=1.6, color="#1f77b4", label="Radar downward fall energy (+v, 1.2–2.5m)")
+    if has_radar_fall_burst:
+        ax[0].plot(t_r + t_shift, zscore_log(radar_down_E), lw=1.6, color="#1f77b4", label="Radar downward fall energy (+v, 1.2–2.5m)")
+    else:
+        ax[0].plot(t_r + t_shift, zscore_log(radar_E), lw=1.6, color="#1f77b4", label="Radar MTI motion energy (0.3–2.5m)")
     ax[0].plot(t_d_act + offset + t_shift, zscore_log(d_act_tipping), lw=1.4, color="#ff7f0e", alpha=0.85, label="Dummy tipping/fall activity")
     if has_p:
         ax[0].plot(
@@ -1106,8 +1275,9 @@ def main():
         ax_d.set_yticks(ticks)
         ax_d.set_yticklabels([str(tk) for tk in ticks])
         t_imp_plot = offset + t_dummy_impact + t_shift
-        ax_d.axvline(t_imp_plot, color="crimson", ls=":", lw=1.2, alpha=0.85)
-        ax_d.text(t_imp_plot - 0.05, peak_dummy_g * 0.92, f"Floor Impact ({peak_dummy_g:.0f} g) ", color="crimson", ha="right", va="top", fontsize=8, fontweight="bold")
+        if x_min <= t_imp_plot <= x_max:
+            ax_d.axvline(t_imp_plot, color="crimson", ls=":", lw=1.2, alpha=0.85)
+            ax_d.text(t_imp_plot - 0.05, peak_dummy_g * 0.92, f"Floor Impact ({peak_dummy_g:.0f} g) ", color="crimson", ha="right", va="top", fontsize=8, fontweight="bold")
     ax_d.set_xlim(x_min, x_max)
     ax_d.set_ylabel("Dummy |a| [g]\n(log scale)" if has_long_push_to_impact else "Dummy |a| [g]")
     panel_num = row_idx + 1
@@ -1146,15 +1316,20 @@ def main():
         row_idx += 1
 
     # Draw T0 and radar event lines on all time-series panels
-    t0_label = "T0: Force Contact (0.00s) " if (software_trigger_mode and args.offset is None and force_contact_s is not None) else "T0: Back Trigger (0.00s) "
+    t0_base = "T0: Force Contact (0.00s)" if use_force_t0 else "T0: Back Trigger (0.00s)"
+    t0_put_right = (0.0 - x_min) < 0.35
+    t0_label = f" {t0_base}" if t0_put_right else f"{t0_base} "
+    t0_ha = "left" if t0_put_right else "right"
     for a_ in ax[:row_idx]:
-        if use_dummy_ref:
+        if use_dummy_ref and (x_min <= 0.0 <= x_max):
             a_.axvline(0.0, color="#008080", ls="-", lw=1.2, alpha=0.85)
-            a_.text(0.0, a_.get_ylim()[1], t0_label, color="#008080", rotation=90, va="top", ha="right", fontsize=7.5, fontweight="bold")
+            a_.text(0.0, a_.get_ylim()[1], t0_label, color="#008080", rotation=90, va="top", ha=t0_ha, fontsize=7.5, fontweight="bold")
         for e in events:
             if e["label"] == "ROBOT_PLAY":
                 continue
             ev_t = e["elapsed_s"] + t_shift
+            if not (x_min <= ev_t <= x_max):
+                continue
             lbl_str = f" {e['label']} ({ev_t:+.2f}s)" if (use_dummy_ref and e["label"] == "PUSH_START") else f" {e['label']}"
             a_.axvline(ev_t, color="k", ls="--", lw=1.0, alpha=0.8)
             a_.text(ev_t, a_.get_ylim()[1], lbl_str, rotation=90, va="top", ha="left", fontsize=7.5, fontweight="bold")
@@ -1176,7 +1351,7 @@ def main():
         ax_xc.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8, ncol=2, frameon=False)
         ax_xc.grid(True, alpha=0.25)
     else:
-        xlabel_dummy = "Time Relative to Robot Contact T0 [s]" if (software_trigger_mode and args.offset is None and force_contact_s is not None) else "Time Relative to Dummy Back Trigger T0 [s]"
+        xlabel_dummy = "Time Relative to Robot Contact T0 [s]" if use_force_t0 else "Time Relative to Dummy Back Trigger T0 [s]"
         ax[-1].set_xlabel(xlabel_dummy if use_dummy_ref else "Radar Time [s]")
 
     for a_ in ax:

@@ -1,0 +1,64 @@
+{
+  "radar_npz": "20261214_122313_trial.npz",
+  "dummy_source": "Trial25.csv",
+  "method": "force_guided_xcorr_impact_refined",
+  "dummy_motion_onset_s": 0.4449,
+  "force_contact_source": "force",
+  "force_contact_radar_s": 2.0092,
+  "xcorr_offset_s": 2.5592,
+  "impact_refined": true,
+  "trigger_minus_force_contact_s": 0.8125,
+  "robot_move_radar_s": 1.9566,
+  "push_start_radar_s": null,
+  "human_reaction_delay_s": null,
+  "dummy_floor_impact_s": 3.9752,
+  "dummy_floor_impact_radar_s": 6.7968,
+  "dummy_peak_g": 87.86,
+  "xcorr_peak": 0.6478,
+  "offset_s": 2.8216,
+  "crashsoft_T0_in_radar_time_s": 2.8216,
+  "note": "t_radar = t_dummy + offset_s; radar frame resolution ~50 ms",
+  "pressure_sync": {
+    "pressure_csv": "bed_recording_2026-12-14_12-23-14.csv",
+    "imu_csv": "bed_recording_2026-12-14_12-23-14_imu.csv",
+    "method": "co_triggered_utc",
+    "pressure_offset_s": 0.1853,
+    "pressure_to_dummy_offset_s": 2.6364,
+    "direct_radar_pressure_offset_s": 0.3186,
+    "implied_radar_pressure_offset_s": 3.8216,
+    "triangle_closure_error_s": 3.5031,
+    "xcorr_pressure_dummy": 0.592,
+    "xcorr_radar_pressure": 0.6838,
+    "events_pressure_time": {
+      "has_fall_unloading": true,
+      "initial_load_counts": 523.01,
+      "final_load_counts": 5.82,
+      "unloading_onset_s": 2.105,
+      "peak_unloading_s": 2.907,
+      "peak_unloading_rate_counts_per_s": 394.83,
+      "half_unloaded_s": 3.107,
+      "bed_exit_complete_s": 6.114,
+      "unloading_duration_s": 4.009,
+      "marked_events": [
+        {
+          "frame_idx": 18,
+          "label": "ROBOT_PLAY",
+          "elapsed_s": 1.804
+        }
+      ]
+    },
+    "events_radar_time": {
+      "unloading_onset_radar_s": 2.29,
+      "peak_unloading_radar_s": 3.092,
+      "half_unloaded_radar_s": 3.292,
+      "bed_exit_complete_radar_s": 6.299
+    },
+    "events_dummy_time": {
+      "unloading_onset_dummy_s": -0.531,
+      "peak_unloading_dummy_s": 0.271,
+      "half_unloaded_dummy_s": 0.471,
+      "bed_exit_complete_dummy_s": 3.478
+    },
+    "note": "t_radar = t_pressure + pressure_offset_s; t_dummy = t_radar - offset_s"
+  }
+}

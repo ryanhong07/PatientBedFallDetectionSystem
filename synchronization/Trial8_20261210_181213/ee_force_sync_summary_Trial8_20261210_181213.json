@@ -1,0 +1,60 @@
+{
+  "trial": "Trial8_20261210_181213",
+  "pose_cleaning": {
+    "source_file": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\recordings\\Trial8_20261210_181213\\force\\ee_pose_processed_20261210_181213.csv",
+    "raw_rows": 487,
+    "cleaned_rows": 191,
+    "duplicates_removed": 296,
+    "duration_s": 9.703998,
+    "median_dt_s": 0.051968,
+    "effective_rate_hz": 19.24,
+    "x_range_mm": 503.75
+  },
+  "force_cleaning": {
+    "source_file": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\recordings\\Trial8_20261210_181213\\force\\gsv_six_axis_processed_20261210_181213.csv",
+    "raw_rows": 486,
+    "cleaned_rows": 486,
+    "stale_rows_removed": 0,
+    "compression_ratio": 1.0,
+    "duration_s": 9.69123,
+    "median_dt_s": 0.019967,
+    "effective_rate_hz": 50.08,
+    "baseline_window_s": 0.5,
+    "resting_baseline": {
+      "ch1": 17.299947,
+      "ch2": 9.46851,
+      "ch3": -51.267546,
+      "ch4": 0.323059,
+      "ch5": -0.263595,
+      "ch6": -0.670864
+    }
+  },
+  "filter": {
+    "type": "zero-phase 2nd-order Butterworth low-pass (forward-backward)",
+    "cutoff_hz": 2.5,
+    "sample_rate_hz": 50.0
+  },
+  "sync": {
+    "rate_hz": 50.0,
+    "applied_lag_s": 0.0,
+    "overlap_start_s": 0.0,
+    "overlap_end_s": 9.69123,
+    "synced_rows": 485
+  },
+  "zero_lag_pearson_r_x_vs_filtered_ch": {
+    "ch1": -0.2314,
+    "ch2": -0.4782,
+    "ch3": -0.6121,
+    "ch4": -0.6016,
+    "ch5": 0.196,
+    "ch6": -0.0867
+  },
+  "outputs": {
+    "pose_cleaned_csv": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\synchronization\\Trial8_20261210_181213\\ee_pose_cleaned_Trial8_20261210_181213.csv",
+    "force_cleaned_csv": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\synchronization\\Trial8_20261210_181213\\gsv_six_axis_cleaned_Trial8_20261210_181213.csv",
+    "synced_csv": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\synchronization\\Trial8_20261210_181213\\ee_force_synced_Trial8_20261210_181213.csv",
+    "plot_svg": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\synchronization\\Trial8_20261210_181213\\ee_force_analysis_Trial8_20261210_181213.svg",
+    "plot_png": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\synchronization\\Trial8_20261210_181213\\ee_force_Trial8_20261210_181213_sync.png",
+    "plot_png_image_copy": "C:\\Users\\hongy\\Documents\\TUM\\PatientBedFallDetectionSystem\\Image\\ee_force\\ee_force_Trial8_20261210_181213_sync.png"
+  }
+}

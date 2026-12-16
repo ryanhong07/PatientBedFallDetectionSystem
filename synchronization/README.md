@@ -45,14 +45,14 @@ During a bed-fall experiment recorded with [`scripts/record_all_sensors.py`](../
 | **2. UR10e Arm Pose** | UR10e ROS 2 TF (`base_link -> tool0`) | **~50 Hz** | **Same laptop clock** (`t0_perf`): Starts simultaneously with Radar. |
 | **3. 6-Axis Force/Torque** | ME-Messsysteme GSV-86 on UR10e wrist | **~50 Hz** | **Same laptop clock** (`t0_perf`): Starts simultaneously with Radar. |
 | **4. Pressure Mat + Bed IMUs** | BedGuard 20-Pixel Mat + 2× LSM6DS3TR-C Bed IMUs | **~10 Hz** (Mat)<br>**12.5 Hz** (IMUs) | **Same laptop UTC clock**, but first USB packet arrives ~`0.18–0.21 s` after start. |
-| **5. Crash-Test Dummy** | MESSRING CrashSoft M=BUS Triaxial Accelerometers | **20,000 Hz** ($\Delta t = 50\ \mu\text{s}$) | **Separate PC / hardware trigger (`t_dummy`)**: $T_0 = 0\text{ s}$ is triggered later when the robot touches the back contact switch (with a $-0.1\text{ s}$ pre-trigger buffer). |
+| **5. Crash-Test Dummy** | MESSRING CrashSoft M=BUS Triaxial Accelerometers | **20,000 Hz** ($\Delta t = 50\ \mu\text{s}$) | **Separate PC / hardware or software trigger (`t_dummy`)**: $T_0 = 0\text{ s}$ is triggered either by the back contact switch or manually via CrashSoft software trigger (with a $-0.1\text{ s}$ pre-trigger buffer). |
 
 ### What Delays Are (and Are Not) Compensated?
 
 In plain English, for current 4-sensor + dummy trials, our scripts only compensate **three clock/USB timing effects**:
 
 1. **Dummy $\leftrightarrow$ Rest of Sensors (`offset_s`)**:
-   Because CrashSoft starts on its own back-contact trigger (`T0 = 0 s`) rather than when you press start, `sync_dummy_radar.py` finds the exact instant the robot touches the dummy on the **6-axis GSV force/moment sensor** (`force_contact_radar_s`) and aligns `T0 = 0 s` to that timestamp.
+   Because CrashSoft runs on a separate PC (triggered either by the back-contact hardware switch or manually via CrashSoft software trigger), `sync_dummy_radar.py` uses the **6-axis GSV force/moment contact onset** (`force_contact_radar_s`) as the search neighborhood (`[-4.5 s, +2.5 s]`) and slides the dummy's dynamic motion & tilt curves via **multi-sensor cross-correlation** against Radar and Pressure Mat unloading (plus a floor-impact fine lock on fall trials) to find `offset_s` without needing a manual `PUSH_START` keypress.
 2. **Pressure Mat Startup Offset (`pressure_offset_s`, typically ~`0.18–0.21 s`)**:
    Even though the pressure mat is told to start at `t = 0.000 s`, it only sends a new frame every `0.10 s` (10 Hz), so the first CSV row actually arrives ~`0.2 s` after the radar starts. Instead of pretending that first row happened at `0.000 s`, we place it at its real UTC arrival offset (`t0_utc_s - recording_start_utc_s`) so it matches the radar clock.
 3. **Pressure Mat USB Serial Burst De-Jittering (typically ~`10–20 ms`)**:
@@ -70,7 +70,7 @@ $$t_{\text{radar}} = t_{\text{dummy}} + \Delta t_{\text{dummy}} \qquad (\text{wh
 
 $$t_{\text{radar}} = t_{\text{pressure}} + \Delta t_{\text{pressure}} \qquad (\text{where } \Delta t_{\text{pressure}} = \texttt{pressure\_offset\_s})$$
 
-For plots (default `--time-ref dummy`), the entire timeline is shifted by `-\texttt{offset\_s}` so the physical robot-to-dummy contact sits at **`T0 = 0.00 s`**.
+For plots (default `--time-ref dummy`), the timeline is shifted so **`T0 = 0.00 s` marks physical robot-to-dummy contact (`force_contact_radar_s`)** when GSV force data is available (or `offset_s` otherwise), spanning the full ~10 s recording interval.
 
 ---
 
@@ -113,8 +113,8 @@ This compresses extreme spikes and puts radar energy, dummy $g$'s, and mattress 
 ### Step 1: Aligning Radar $\leftrightarrow$ Dummy (`offset_s`)
 The script automatically selects the most accurate method available for the trial:
 
-* **Method 1 — GSV 6-Axis Force/Moment Contact Anchor (`method: "force_contact_anchor"` / `"force_contact_xcorr_refined"`)** *(default for current 4-sensor trials)*:
-  Uses the co-recorded UR10e EE pose + GSV-86 force/moment CSVs to find the exact instant the robot makes physical contact with the dummy after the arm begins moving (`force_contact_radar_s`). Optionally refines within `±0.25 s` using Radar $\leftrightarrow$ Dummy cross-correlation only if `r >= 0.40` and it improves `r` by `> 0.02`.
+* **Method 1 — Force-Guided Multi-Sensor Cross-Correlation (`method: "force_guided_xcorr"` / `"force_guided_xcorr_impact_refined"`)** *(default for current 4-sensor trials)*:
+  Uses the co-recorded UR10e EE pose + GSV-86 force/moment CSVs to find when the robot touches the dummy (`force_contact_radar_s`), then searches `[force_contact_radar_s - 4.5 s, force_contact_radar_s + 2.5 s]` (5 ms step) by jointly correlating dynamic dummy motion (`|da/dt|` + high-frequency vibration) and cumulative tilt against Radar MTI, Radar downward-fall Doppler, and Pressure Mat unloading + IMUs. For fall trials where a `>= 7 g` floor impact occurs inside the radar window, it refines `offset_s` by locking the first floor strike to the Radar downward-fall velocity peak. Works seamlessly for early software triggers, late software triggers, and hardware back-contact triggers without requiring `PUSH_START`.
 * **Method 2 — `PUSH_START` + On-Bed Cross-Correlation (`method: "push_start_onbed_xcorr"`)** *(older trials without GSV force)*:
   Used when GSV force data is absent and the operator presses `p` (`PUSH_START`) upon seeing the robot touch the dummy. `estimate_human_reaction_delay()` estimates the human visual reaction delay ($\Delta t_{\text{human}} \in [0.00\text{ s}, 0.50\text{ s}]$) by sliding the Pressure Mat's activity against the dummy's on-bed motion, then sets `offset_s = push_start - human_reaction_delay_s`.
 * **Method 3 — Coarse Event Marker + Full Cross-Correlation (`method: "xcorr"`)** *(legacy fallback)*:
