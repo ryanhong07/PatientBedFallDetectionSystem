@@ -30,14 +30,14 @@ python synchronization/scripts/process_trial.py --latest --no-show
 python synchronization/scripts/process_trial.py --all --no-show
 
 # Process a specific trial folder:
-python synchronization/scripts/process_trial.py recordings/Trial1_20261208_132854 --no-show
+python synchronization/scripts/process_trial.py recordings/Trial1_20261210_164651 --no-show
 ```
 
 ---
 
 ## 1. The Synchronization Problem: Five Sensors, Two Independent Clocks
 
-During a bed-fall experiment recorded with [`scripts/record_all_sensors.py`](../scripts/record_all_sensors.py), **4 sensors start together on the same laptop clock (`t = 0.000 s`)**, while the **5th sensor (Crash-Test Dummy)** runs on its own independent hardware trigger:
+During a bed-fall experiment recorded with [`scripts/record_all_sensors.py`](../scripts/record_all_sensors.py), **4 sensors start together on the same laptop clock (`t = 0.000 s`)**, while the **5th sensor (Crash-Test Dummy)** runs on a separate PC with its own independent hardware or software trigger:
 
 | Modality | Hardware | Sampling Rate | Native Clock ($t = 0\text{ s}$) |
 | :--- | :--- | :--- | :--- |
@@ -78,19 +78,18 @@ For plots (default `--time-ref dummy`), the timeline is shifted so **`T0 = 0.00 
 
 Because radar measures RF phase/amplitude reflections, the dummy measures internal 3D acceleration in $g$, and the mattress measures vertical force in resistive counts, we cannot correlate their raw waveforms directly. Instead, `sync_dummy_radar.py` extracts a **1D physical motion activity envelope** from each modality:
 
-### A. Radar Motion Energy (`radar_motion_energy`)
+### A. Radar Motion & Downward-Fall Energy (`radar_motion_energy`, `radar_downward_fall_energy`)
 From the raw 4D radar cube `(N_frames, 3_rx, 64_chirps, 128_samples)`:
 1. **DC Removal**: Subtract the mean ADC value across each chirp.
 2. **Range FFT**: Apply a Hanning window along the 128 fast-time samples and compute the real FFT to obtain range bins, keeping bins between `rmin = 0.3 m` and the floor (`rmax = 2.5 m`).
 3. **MTI (Moving Target Indicator)**: Subtract the mean across all 64 chirps within each frame. This cancels out static reflections from the hospital bed frame, mattress, and floor, leaving **only moving targets**.
-4. **Frame Energy**: Sum the squared magnitudes $|\text{RangeProfile}|^2$ across all 3 RX antennas, 64 chirps, and active range bins to produce one scalar motion-energy value per radar frame.
+4. **Frame Energy (`radar_motion_energy`)**: Sum the squared magnitudes $|\text{RangeProfile}|^2$ across all 3 RX antennas, 64 chirps, and active range bins to produce one scalar motion-energy value per radar frame.
+5. **Downward-Fall Doppler Energy (`radar_downward_fall_energy`)**: Apply a second Hanning-windowed FFT across the 64 chirps (`2D Range-Doppler`) restricted to downward velocities (`+0.4` to `+3.5 m/s`) in the bed-to-floor zone (`1.2–2.5 m`), rejecting horizontal UR10e arm motion and isolating free-fall toward the floor.
 
-### B. Dummy Accelerometer Activity (`dummy_activity`)
-From the 20 kHz CrashSoft channels (`data_g`):
-1. **Gravity / Rest Removal**: Compute each channel's resting median over the first `0.3 s` and subtract it.
-2. **Combined Deviation**: Sum the squared deviations $\sum_c (a_c(t) - a_{c,\text{rest}})^2$ across all triaxial channels.
-3. **Radar-Matched Moving RMS**: Compute a trailing moving Root-Mean-Square (RMS) over a window equal to one radar frame period ($50\text{ ms}$) and decimate to $1\text{ kHz}$.
-4. **Floor-Impact Clipping (`d_act_tipping`)**: When the dummy hits the floor, head/pelvis accelerometers spike to **150–200 g**, whereas the 3-second robot push and tipping phase is only **1–5 g**. To prevent the massive floor impact spike from blinding cross-correlation during the tipping phase, `d_act_tipping` caps the pre-impact activity envelope at $1.5\times$ the 99th percentile of the pre-impact motion.
+### B. Dummy Accelerometer Activity & Dynamic Motion (`dummy_activity`, `estimate_force_guided_xcorr_offset`)
+From the healthy 20 kHz CrashSoft channels (`data_g`, excluding broken sensor `A496271`):
+1. **Moving-RMS Activity (`dummy_activity` / `d_act_tipping`)**: Subtract each channel's initial resting median (`0.3 s`), compute a `50 ms` trailing moving RMS across channels (decimated to `1 kHz`), and cap pre-impact values at $1.5\times$ the pre-impact 99th percentile on fall trials (`>= 7 g`) so gentle leaning stays visible alongside `100–350 g` floor crashes.
+2. **Dynamic Motion & Cumulative Tilt (for Cross-Correlation)**: Smooth each channel over `50 ms` to suppress 1-LSB ADC quantization noise, then extract both **instantaneous dynamic motion** ($\|\Delta \mathbf{a}/\Delta t\| + 4\cdot\text{HF\_RMS}$, which returns to `0` whenever the dummy stops moving) and **cumulative tilt** ($\|\mathbf{a}_{\text{smooth}}(t) - \mathbf{a}_0\|$, capped at `1.8 g` to match cumulative mattress weight unloading).
 
 ### C. Pressure Mat De-Jittering & Combined Activity (`load_pressure_recording`)
 In [`helpers/pressure_loader.py`](../helpers/pressure_loader.py):
@@ -138,7 +137,7 @@ The script automatically selects the most accurate method available for the tria
 
 During synchronization, `helpers/pressure_loader.py` and `synchronization/scripts/sync_dummy_radar.py` automatically detect key fall phases and report them in **both** native sensor time and unified Radar time (`*_radar_s` inside `*_sync.json`):
 
-1. **`PUSH_START`** — Initiation of the push / tipping force.
+1. **`force_contact_radar_s`** *(and optional manual `PUSH_START`)* — Exact instant the UR10e makes physical contact with the dummy on the 6-axis GSV force/moment sensor (`T0 = 0.00 s` on plots).
 2. **`unloading_onset_radar_s`** — Last frame before the fall where mattress load is still $\ge 95\%$ of initial seated weight.
 3. **`peak_unloading_radar_s`** — Moment of fastest weight loss off the mattress ($\max(-dP/dt)$) as the dummy's center of mass crosses the bed edge.
 4. **`half_unloaded_radar_s`** — Moment when $50\%$ of the dummy's weight has left the bed.
@@ -152,13 +151,12 @@ During synchronization, `helpers/pressure_loader.py` and `synchronization/script
 For every synchronized trial `<TRIAL>`, three files are generated:
 
 ### 1. `<TRIAL>_sync.png`
-A 4-to-5 panel visual verification plot aligned by default on **`Time Relative to Dummy Back Trigger T0 [s]`** (`T0 = 0.00 s` at the physical robot-push contact trigger; pass `--time-ref radar` to plot on the radar-start axis):
+A 4-to-5 panel visual verification plot spanning the full ~10 s recording interval, aligned by default on **`Time Relative to Robot Contact T0 [s]`** (`T0 = 0.00 s` at `force_contact_radar_s` when GSV force is present, or `offset_s` otherwise; pass `--time-ref radar` to plot on the radar-start axis):
 
 * **Panel 1 — `Synchronized Multi-Sensor Timeline`**:
-  Overlays all three sensors on a shared unitless `z`-score scale (`zscore_log`, see Section 2D):
-  * **Blue (`Radar MTI motion energy`)**: Per-frame Range FFT ($0.3\text{–}2.5\text{ m}$) with stationary background (bed/floor) subtracted across the 64 chirps (see [`radar/README.md`](../radar/README.md) for the step-by-step radar signal processing walkthrough).
-  * **Orange (`Dummdownward fall energy (+v, 1.2–2.5m)`)**: 2D Range-Doppler power restricted to downward radial velocities (`+0.4` to `+3.5 m/s`) in the bed-to-floor range zone (`1.2–2.5 m`), rejecting horizontal UR10e arm motion and isolating falling motion (see [`radar/README.md`](../radar/README.md) for the step-by-step radar signal processing walkthrough).
-  * **Orange (`Dummy tipping/fall activity`)**: `0.05 s` moving RMS across all 6 accelerometer channels, clipped at $1.5\times$ the pre-impact 99th percentile so gentle leaning and the drop remain visible alongside the floor crash.
+  Overlays all three modalities on a shared unitless `z`-score scale (`zscore_log`, see Section 2D):
+  * **Blue (`Radar downward fall energy (+v, 1.2–2.5m)` on fall trials, or `Radar MTI motion energy (0.3–2.5m)` on non-fall trials)**: Isolates downward free-fall power when a fall burst is detected, or plots overall MTI motion energy when the dummy stays on the bed (see [`radar/README.md`](../radar/README.md)).
+  * **Orange (`Dummy tipping/fall activity`)**: `0.05 s` moving RMS across healthy accelerometer channels, clipped at $1.5\times$ the pre-impact 99th percentile so gentle leaning and the drop remain visible alongside the floor crash.
   * **Green (`Pressure mat unloading + Mat IMU activity`)**: Derived `unloading_rate + 25 × (IMU1 + IMU2)` motion.
 * **Panel 2 — `Pressure Mat — Bed Weight & Unloading Rate`**:
   * **Black line (`Total Active Load`)**: Sum of $\max(0,\ \text{Raw} - \text{Baseline} - \text{Drift})$ across **all 20 pixels (`S0–S19`)**, where `Baseline` is the empty-mattress calibration tare stored in the controller and `Drift` tracks slow foam creep/warm-up.
@@ -174,7 +172,7 @@ A 4-to-5 panel visual verification plot aligned by default on **`Time Relative t
 *(When EE pose and GSV force CSVs are present, `process_trial.py` also runs `sync_ee_force.py`, saving `<TRIAL>_ee_force_sync.{png,svg,csv,json}` in the same trial folder.)*
 ### 2. `<TRIAL>_sync.json`
 Human-readable JSON summary containing:
-* `offset_s`, `method`, `human_reaction_delay_s`, and `onbed_xcorr_r`
+* `offset_s`, `method` (`"force_guided_xcorr"` / `"force_guided_xcorr_impact_refined"`), `force_contact_radar_s`, `xcorr_offset_s`, `impact_refined`, `trigger_minus_force_contact_s`, and `xcorr_peak`
 * `dummy_floor_impact_s`, `dummy_floor_impact_radar_s`, and `dummy_peak_g`
 * `pressure_sync`: `pressure_offset_s`, `triangle_closure_error_s`, correlation scores, and all biomechanical unloading timestamps in pressure time (`events_pressure_time`), radar time (`events_radar_time`), and dummy `T0` time (`events_dummy_time`).
 
@@ -184,7 +182,7 @@ Compressed NumPy archive containing both **full-rate synchronized signals** and 
 ```python
 import numpy as np
 
-d = np.load("synchronization/Trial1_20261208_132854/Trial1_20261208_132854_synced.npz")
+d = np.load("synchronization/Trial1_20261210_164651/Trial1_20261210_164651_synced.npz")
 
 # 1. Unified Radar Frame Timeline (20 Hz, shape: [N_radar_frames])
 t_radar = d["radar_time_s"]

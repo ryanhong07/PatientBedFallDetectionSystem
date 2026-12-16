@@ -1,12 +1,12 @@
 # Radar Signal Processing Guide (`scripts/`)
 
-This guide explains—step by step and in plain English—how the raw 60 GHz radar numbers recorded by [`record_fall_radar.py`](scripts/record_fall_radar.py) are processed into the **blue `Radar MTI motion energy` line** in Chart 1 of [`sync_dummy_radar.py`](../synchronization/scripts/sync_dummy_radar.py) (as well as the Range-Doppler plots in [`replay_fall_radar.py`](scripts/replay_fall_radar.py)).
+This guide explains—step by step and in plain English—how the raw 60 GHz radar numbers recorded by [`record_all_sensors.py`](../scripts/record_all_sensors.py) / [`record_fall_radar.py`](scripts/record_fall_radar.py) are processed into the **blue radar curve** in Chart 1 of [`sync_dummy_radar.py`](../synchronization/scripts/sync_dummy_radar.py) (`Radar downward fall energy` on fall trials, or `Radar MTI motion energy` on non-fall trials, both used in multi-sensor cross-correlation), as well as the Range-Doppler plots in [`replay_fall_radar.py`](scripts/replay_fall_radar.py).
 
 ---
 
 ## 1. What Is Inside the Raw Radar Data?
 
-When [`record_fall_radar.py`](scripts/record_fall_radar.py) records a trial, it saves the raw unprocessed data cube `frames` inside `recordings/radar_recordings/<trial>.npz` with shape:
+When [`record_all_sensors.py`](../scripts/record_all_sensors.py) (or [`record_fall_radar.py`](scripts/record_fall_radar.py)) records a trial, it saves the raw unprocessed data cube `frames` inside `recordings/Trial<N>_<YYYYMMDD_HHMMSS>/radar/<timestamp>_trial.npz` (or legacy `recordings/radar_recordings/<trial>.npz`) with shape:
 
 ```plaintext
 (N_frames, 3, 64, 128)   # Example (20261113_154906): (190, 3, 64, 128)

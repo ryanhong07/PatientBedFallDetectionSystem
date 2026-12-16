@@ -110,11 +110,12 @@ python scripts/record_all_sensors.py --no-pressure
 ```
 
 **What happens automatically:**
-1. **`0.0 s`:** All connected sensors start recording simultaneously into a new trial folder `recordings/<YYYYMMDD_HHMMSS>/`.
+1. **`0.0 s`:** All connected laptop sensors start recording simultaneously into a new trial folder `recordings/Trial<N>_<YYYYMMDD_HHMMSS>/`.
+   * **CrashSoft Dummy Trigger (Hardware or Software):** If the back-contact hardware trigger is active, simply arm CrashSoft beforehand. If using CrashSoft's manual **Software Trigger**, click Software Trigger right after starting `record_all_sensors.py` (within ~2–3 s, e.g., during the 1 s robot rest) — pressing `p` is **not** required for synchronization.
 2. **`1.0 s`:** After capturing a 1-second resting baseline, the UR10e automatically loads and runs **`MRBE_team_project/force.urp`**.
-3. **Optional live keypress markers:**
-   * **`p`** — Mark `PUSH_START`
-   * **`l`** — Mark `LANDED_FLOOR`
+3. **Optional live keypress markers *(not required when GSV-86 force is connected)*:**
+   * **`p`** — Optional manual `PUSH_START` annotation
+   * **`l`** — Optional manual `LANDED_FLOOR` annotation
    * **`q`** or **`Ctrl+C`** — Stop early anytime
 4. **`10.0 s`:** Recording **auto-stops**, saves all raw files, and automatically preprocesses the EE pose (`m → mm`) and GSV force CSVs.
 
@@ -154,10 +155,10 @@ recordings/Trial<N>_<YYYYMMDD_HHMMSS>/
    # Or process non-interactively:
    python synchronization/scripts/process_trial.py --latest --no-show
    python synchronization/scripts/process_trial.py --all --no-show
-   python synchronization/scripts/process_trial.py recordings/Trial1_20261208_132854 --no-show
+   python synchronization/scripts/process_trial.py recordings/Trial1_20261210_164651 --no-show
    ```
    * Auto-detects whichever sensors are present (gracefully skips missing ones).
-   * Runs both the **3-sensor sync** (Radar + Dummy + Pressure Mat) and **2-sensor sync** (UR10e Pose + 6-Axis Force).
+   * Runs both the **3-sensor sync** (Radar + Dummy + Pressure Mat — automatically handles both hardware-triggered and software-triggered CrashSoft data via GSV force-guided multi-sensor cross-correlation) and **2-sensor sync** (UR10e Pose + 6-Axis Force).
    * Saves all synced archives, CSVs, JSON summaries, and PNG plots into **`synchronization/Trial<N>_<YYYYMMDD_HHMMSS>/`** and copies the PNGs into **`Image/multi_sensor/`** and **`Image/ee_force/`**.
 
 ---

@@ -59,6 +59,7 @@ source .venv/bin/activate
 ```bash
 python scripts/record_all_sensors.py
 ```
+*(CrashSoft on the dummy PC can use either the back-contact hardware trigger or a manual Software Trigger clicked right after starting the script — no `p` keypress is required.)*
 
 **Without Pressure Mat:**
 ```bash
