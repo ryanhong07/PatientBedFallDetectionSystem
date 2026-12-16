@@ -234,6 +234,9 @@ BOOT_MARKER = "DebugMessenger: serial debug messenger ready"
 # Fallback for a missed boot marker: with no valid frame for this long, the mode command is sent
 # again. Well above the frame interval at the lowest frame rate (1 fps).
 FRAME_SILENCE_TIMEOUT_S = 10.0
+# Faster initial retry when no valid frame has arrived yet after connecting (e.g. if stray bytes
+# in the ESP32 RX buffer corrupted the first mode command into "Unknown command: ...").
+INITIAL_FRAME_TIMEOUT_S = 1.5
 
 # Readers with a port open. The reader threads are daemons and are killed at interpreter exit
 # without ever seeing their stop event, so the exit hook below sends "debug off" for them.
@@ -508,7 +511,9 @@ class BaseOOBSerialReader:
         if dispatch_map is None:
             dispatch_map = self.get_base_dispatch_map()
 
-        mode_command = f"debug {debug_mode}\n".encode('utf-8')
+        # Leading newline flushes any stray partial bytes left in the ESP32's RX line buffer so
+        # `debug simple` cannot be concatenated onto leftover characters (e.g. "bdebug").
+        mode_command = f"\ndebug {debug_mode}\n".encode('utf-8')
 
         while not self.stop_event.is_set():
             try:
@@ -570,10 +575,11 @@ class BaseOOBSerialReader:
             events = parser.feed(chunk) if chunk else []
 
             now = time.monotonic()
+            timeout_s = INITIAL_FRAME_TIMEOUT_S if parser.frames_ok == 0 else FRAME_SILENCE_TIMEOUT_S
             if parser.frames_ok != frames_before:
                 last_frame_time = now
-            elif now - last_frame_time > FRAME_SILENCE_TIMEOUT_S:
-                self._emit_text(f"No debug frames for {FRAME_SILENCE_TIMEOUT_S:g} s - "
+            elif now - last_frame_time > timeout_s:
+                self._emit_text(f"No debug frames for {timeout_s:g} s - "
                                 f"re-sending '{mode_command.decode().strip()}'")
                 self._write(ser, mode_command)
                 last_frame_time = now
@@ -584,6 +590,10 @@ class BaseOOBSerialReader:
                     self._emit_text(value)
                     if BOOT_MARKER in value:
                         self._emit_text(f"Device restarted - re-sending '{mode_command.decode().strip()}'")
+                        self._write(ser, mode_command)
+                        last_frame_time = time.monotonic()
+                    elif parser.frames_ok == 0 and "Unknown command:" in value:
+                        self._emit_text(f"Command rejected before stream started - re-sending '{mode_command.decode().strip()}'")
                         self._write(ser, mode_command)
                         last_frame_time = time.monotonic()
                     continue

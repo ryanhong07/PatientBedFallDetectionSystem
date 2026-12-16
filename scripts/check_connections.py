@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import select
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -27,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PRESSURE_SRC_DIR = PROJECT_ROOT / "pressure_sensor" / "PlottingScriptTUM" / "src"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -52,13 +55,15 @@ def _detect_gsv_port(fallback: str = "/dev/ttyACM0") -> tuple[str, bool]:
 
 def check_radar() -> CheckResult:
     try:
+        import numpy as np
         from ifxradarsdk import get_version_full
         from ifxradarsdk.fmcw import DeviceFmcw
+        from ifxradarsdk.fmcw.types import FmcwMetrics, FmcwSimpleSequenceConfig
     except ImportError as exc:
         return CheckResult(
             "Ceiling Radar (BGT60TR13C)",
             "FAIL",
-            f"ifxradarsdk not installed: {exc}",
+            f"ifxradarsdk/numpy not installed: {exc}",
             "Activate .venv (`source .venv/bin/activate`) and install setup_instruction/requirements.txt.",
         )
 
@@ -66,19 +71,63 @@ def check_radar() -> CheckResult:
         with DeviceFmcw() as device:
             sdk_ver = get_version_full()
             sensor_type = str(device.get_sensor_type())
-            board_uuid = device.get_board_uuid()
             info = device.get_sensor_information()
-            num_rx = info.get("num_rx_antennas", "?")
+            num_rx = int(info.get("num_rx_antennas", 3))
+
+            metrics = FmcwMetrics(
+                range_resolution_m=0.06,
+                max_range_m=3.84,
+                max_speed_m_s=4.0,
+                speed_resolution_m_s=0.125,
+                center_frequency_Hz=60_500_000_000,
+            )
+            sequence = device.create_simple_sequence(FmcwSimpleSequenceConfig())
+            sequence.loop.repetition_time_s = 1.0 / 20.0
+            chirp_loop = sequence.loop.sub_sequence.contents
+            device.sequence_from_metrics(metrics, chirp_loop)
+
+            chirp = chirp_loop.loop.sub_sequence.contents.chirp
+            chirp.sample_rate_Hz = 2_000_000
+            chirp.rx_mask = (1 << num_rx) - 1
+            chirp.tx_mask = 1
+            chirp.tx_power_level = 31
+            chirp.if_gain_dB = 33
+            chirp.lp_cutoff_Hz = 500000
+            chirp.hp_cutoff_Hz = 80000
+            device.set_acquisition_sequence(sequence)
+
+            frames = []
+            for _ in range(2):
+                frame_contents = device.get_next_frame()
+                arr = np.asarray(frame_contents[0], dtype=np.float32)
+                frames.append(arr)
+
+        last = frames[-1]
+        if last.size == 0 or not np.all(np.isfinite(last)):
+            return CheckResult(
+                "Ceiling Radar (BGT60TR13C)",
+                "FAIL",
+                f"{sensor_type} returned empty or non-finite frame (shape={last.shape})",
+                "Unplug and reconnect the radar USB cable and re-run check_connections.py.",
+            )
+        std_val = float(np.std(last))
+        if std_val <= 0.0:
+            return CheckResult(
+                "Ceiling Radar (BGT60TR13C)",
+                "FAIL",
+                f"{sensor_type} returned constant/zero frame (shape={last.shape}, std=0.0)",
+                "Check radar USB connection and power.",
+            )
         return CheckResult(
             "Ceiling Radar (BGT60TR13C)",
             "PASS",
-            f"{sensor_type} ({num_rx} RX, uuid={board_uuid}, sdk={sdk_ver})",
+            f"{sensor_type} ({num_rx} RX, {len(frames)} frames OK, shape={tuple(last.shape)}, std={std_val:.4f}, sdk={sdk_ver})",
         )
     except Exception as exc:
         return CheckResult(
             "Ceiling Radar (BGT60TR13C)",
             "FAIL",
-            f"Could not open radar: {exc}",
+            f"Could not capture radar frame: {exc}",
             "Check USB cable, ensure no other radar script is running, and check `lsusb | grep 058b`.",
         )
 
@@ -132,37 +181,49 @@ def check_gsv_force(port: str | None, baudrate: int) -> tuple[CheckResult, set[s
         dev.StartTransmission()
         time.sleep(0.05)
 
-        sample = None
+        samples = []
         deadline = time.monotonic() + 1.5
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and len(samples) < 5:
             measurement = dev.ReadValue()
             if measurement is not None and getattr(measurement, "data", None) is not None:
                 getters = [getattr(measurement, f"getChannel{i}", None) for i in range(1, 7)]
                 if all(callable(g) for g in getters):
                     try:
-                        sample = [float(g()) for g in getters]
-                        break
+                        vals_f = [float(g()) for g in getters]
+                        if all(math.isfinite(v) for v in vals_f):
+                            samples.append(vals_f)
                     except TypeError:
                         pass
             time.sleep(0.02)
 
         tag = "auto-detected" if auto_found else "configured"
         real_dev = os.path.realpath(detected_port)
-        if sample is not None:
+        if samples:
+            sample = samples[-1]
+            if all(v == 0.0 for v in sample):
+                return (
+                    CheckResult(
+                        "GSV-86 6-Axis Force",
+                        "WARN",
+                        f"{real_dev} ({tag}) returned {len(samples)} sample(s), but all 6 channels are 0.000",
+                        "Verify load cell cable is connected to the GSV-86 amplifier.",
+                    ),
+                    excluded,
+                )
             vals = ", ".join(f"{v:.3f}" for v in sample)
             return (
                 CheckResult(
                     "GSV-86 6-Axis Force",
                     "PASS",
-                    f"{real_dev} ({tag} @ {baudrate}) | ch1..6 = [{vals}]",
+                    f"{real_dev} ({tag} @ {baudrate}, {len(samples)} samples OK) | ch1..6 = [{vals}]",
                 ),
                 excluded,
             )
         return (
             CheckResult(
                 "GSV-86 6-Axis Force",
-                "WARN",
-                f"Opened {real_dev} ({tag}), but no 6-axis sample arrived within 1.5s",
+                "FAIL",
+                f"Opened {real_dev} ({tag}), but no valid 6-axis sample arrived within 1.5s",
                 "Verify GSV-86 amplifier is powered on and baudrate matches (default 230400).",
             ),
             excluded,
@@ -247,20 +308,106 @@ def check_pressure_mat(exclude_ports: set[str]) -> CheckResult:
             "Run `sudo usermod -aG dialout $USER && newgrp dialout`.",
         )
 
+    if str(PRESSURE_SRC_DIR) not in sys.path:
+        sys.path.insert(0, str(PRESSURE_SRC_DIR))
     try:
-        with serial.Serial(dev_info.device, baudrate=115200, timeout=0.3):
-            pass
+        from oob_serial_base import FrameParser
+    except ImportError as exc:
+        return CheckResult(
+            "Pressure Mat (BedGuard)",
+            "FAIL",
+            f"Could not import oob_serial_base: {exc}",
+            "Verify pressure_sensor/PlottingScriptTUM/src/oob_serial_base.py exists.",
+        )
+
+    # Probe live streaming: send "\ndebug simple\n" and verify at least 2 complete
+    # frame cycles ({s, c, b, r}) + IMU frames arrive with finite values.
+    required_cycle = {"s", "c", "b", "r"}
+    complete_cycles = 0
+    imu_frames = 0
+    last_state = None
+    last_cal = None
+    cycle_seen: set[str] = set()
+    mode_cmd = b"\ndebug simple\n"
+
+    try:
+        with serial.Serial(dev_info.device, baudrate=115200, timeout=0.1) as ser:
+            try:
+                ser.write(mode_cmd)
+                ser.flush()
+                parser = FrameParser()
+                start_t = time.monotonic()
+                last_cmd_t = start_t
+                deadline = start_t + 3.5
+
+                while time.monotonic() < deadline and (complete_cycles < 2 or imu_frames < 1):
+                    chunk = ser.read(max(1, min(ser.in_waiting, 4096)))
+                    events = parser.feed(chunk) if chunk else []
+                    now = time.monotonic()
+
+                    if parser.frames_ok == 0 and (now - last_cmd_t) > 1.2:
+                        ser.write(mode_cmd)
+                        ser.flush()
+                        last_cmd_t = now
+
+                    for kind, value, payload in events:
+                        if kind == "text":
+                            if parser.frames_ok == 0 and ("Unknown command:" in value or "serial debug messenger ready" in value):
+                                ser.write(mode_cmd)
+                                ser.flush()
+                                last_cmd_t = time.monotonic()
+                            continue
+
+                        cycle_seen.add(value)
+                        if value == "s" and len(payload) == 1:
+                            last_state = struct.unpack("<B", payload)[0]
+                        elif value == "c" and len(payload) == 80:
+                            vals = struct.unpack("<20f", payload)
+                            if all(math.isfinite(v) for v in vals):
+                                last_cal = vals
+                        elif value == "i" and len(payload) >= 21:
+                            imu_frames += 1
+                        elif value == "r":
+                            if required_cycle.issubset(cycle_seen):
+                                complete_cycles += 1
+                            cycle_seen.clear()
+            finally:
+                try:
+                    ser.write(b"debug off\n")
+                    ser.flush()
+                except Exception:
+                    pass
+
         extra = f" (+{len(candidates) - 1} other candidate(s))" if len(candidates) > 1 else ""
+        if complete_cycles < 2 or last_cal is None:
+            return CheckResult(
+                "Pressure Mat (BedGuard)",
+                "FAIL",
+                f"Opened {dev_info.device}, but only {complete_cycles} complete frame cycle(s) & {imu_frames} IMU frame(s) arrived in 3.5s",
+                "Power-cycle or reconnect the BedGuard USB cable, then re-run check_connections.py.",
+            )
+
+        loaded = sum(1 for v in last_cal if v > 0.0)
+        cal_sum = sum(max(v, 0.0) for v in last_cal)
+        state_names = {0: "empty", 1: "sitting", 2: "lying", 3: "starting"}
+        state_str = state_names.get(last_state, str(last_state))
+        if imu_frames == 0:
+            return CheckResult(
+                "Pressure Mat (BedGuard)",
+                "WARN",
+                f"{dev_info.device}: {complete_cycles} mat cycles OK (state={state_str}, loaded={loaded}/20, load={cal_sum:.1f}), but 0 IMU frames{extra}",
+                "Check under-mattress IMU cables on the BedGuard controller.",
+            )
         return CheckResult(
             "Pressure Mat (BedGuard)",
             "PASS",
-            f"Direct USB serial ready on {dev_info.device} ({dev_info.description}){extra}",
+            f"{dev_info.device}: {complete_cycles} cycles + {imu_frames} IMU OK (state={state_str}, loaded={loaded}/20, load={cal_sum:.1f}){extra}",
         )
     except Exception as exc:
         return CheckResult(
             "Pressure Mat (BedGuard)",
             "FAIL",
-            f"Could not open {dev_info.device}: {exc}",
+            f"Could not stream from {dev_info.device}: {exc}",
             "Check if another program holds the serial port.",
         )
 
@@ -374,13 +521,23 @@ def check_ur_ros2(base_frame: str, ee_frame: str, timeout_s: float) -> list[Chec
 
         if trans is not None:
             t = trans.transform.translation
-            results.append(
-                CheckResult(
-                    "UR10e ROS 2 TF Pose",
-                    "PASS",
-                    f"{base_frame}->{ee_frame}: x={t.x*1000:.1f} mm, y={t.y*1000:.1f} mm, z={t.z*1000:.1f} mm",
+            if not all(math.isfinite(v) for v in (t.x, t.y, t.z)):
+                results.append(
+                    CheckResult(
+                        "UR10e ROS 2 TF Pose",
+                        "FAIL",
+                        f"{base_frame}->{ee_frame} returned non-finite translation ({t.x}, {t.y}, {t.z})",
+                        "Check UR10e ROS 2 driver state.",
+                    )
                 )
-            )
+            else:
+                results.append(
+                    CheckResult(
+                        "UR10e ROS 2 TF Pose",
+                        "PASS",
+                        f"{base_frame}->{ee_frame}: x={t.x*1000:.1f} mm, y={t.y*1000:.1f} mm, z={t.z*1000:.1f} mm",
+                    )
+                )
         else:
             results.append(
                 CheckResult(
