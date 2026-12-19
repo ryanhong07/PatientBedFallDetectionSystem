@@ -195,6 +195,65 @@ def detect_dummy_motion_onset_s(t_d_act, d_act, min_sustain_s=0.02):
     return float(t_d_act[idx])
 
 
+# --- Contact-onset sync (same for hardware and software triggers) ------------------------
+# The dummy's motion onset (CrashSoft clock) is matched to the pressure-mat unloading onset
+# (laptop clock, mat is co-triggered).  MAT_ONSET_DELAY_S = median delay between the two,
+# calibrated on the 33 falls whose floor impact locks the clocks independently (trials 12-60,
+# both trigger types).  Calibrating on hardware trials and testing on software trials (and the
+# reverse) gives a bias of 6 ms.
+MAT_ONSET_DELAY_S = 0.733
+CROSSCHECK_TOL_S = 0.25          # flag a trial when the floor-impact lock disagrees by more
+ONSET_BASELINE_S = 0.04          # quiet reference at the start of the CrashSoft file
+
+
+def detect_dummy_motion_onset_v2(dummy, k=6.0, sustain_s=0.010):
+    """
+    Motion onset of the dummy from its healthy accelerometer channels.
+
+    Searches the WHOLE record including the pre-trigger buffer: with the hardware switch the
+    dummy is already moving ~10-55 ms before the trigger fires.  The first ONSET_BASELINE_S of
+    the file is the rest reference; noise per channel = max(std in that reference, 10th
+    percentile of 40 ms-window std over the record).  Onset = first time any channel stays
+    more than k noise units from rest for sustain_s, walked back to k/2.
+
+    Returns dict(onset_s, moving_at_start, start_ratio).  moving_at_start is True when the
+    dummy was probably already moving when the file starts (late software click): the onset
+    may then be earlier than the record.
+    """
+    acc = _healthy_dummy_data(dummy).T
+    t = dummy.time_s
+    fs = dummy.fs_hz
+    st = max(1, int(round(fs / 1000.0)))
+    n = len(t) // st
+    y = acc[: n * st].reshape(n, st, -1).mean(axis=1)          # 1 kHz block means
+    tt = t[: n * st : st]
+    w = 5                                                       # 5 ms trailing mean
+    c = np.cumsum(np.vstack([np.zeros((1, y.shape[1])), y]), axis=0)
+    y = (c[w:] - c[:-w]) / w
+    tt = tt[w - 1 :]
+    nb = int(round(ONSET_BASELINE_S * 1000.0))
+    if len(tt) < 4 * nb:
+        return dict(onset_s=None, moving_at_start=False, start_ratio=None)
+    base = y[:nb].mean(axis=0)
+    m = len(tt) // nb
+    q = np.percentile(y[: m * nb].reshape(m, nb, -1).std(axis=1), 10, axis=0) + 1e-9
+    sb = y[:nb].std(axis=0)
+    z = (np.abs(y - base) / np.maximum(sb, q)).max(axis=1)
+    ns = max(3, int(round(sustain_s * 1000.0)))
+    cc = np.concatenate([[0], np.cumsum(z > k)])
+    runs = np.nonzero(cc[ns:] - cc[:-ns] == ns)[0]
+    runs = runs[runs >= nb]
+    ratio = float(np.max(sb / q))
+    if not len(runs):
+        return dict(onset_s=None, moving_at_start=ratio > 8.0, start_ratio=ratio)
+    i = int(runs[0])
+    while i > nb and z[i - 1] > k / 2.0:
+        i -= 1
+    onset = float(tt[i])
+    moving = ratio > 8.0 and onset < float(tt[0]) + 0.055
+    return dict(onset_s=onset, moving_at_start=bool(moving), start_ratio=ratio)
+
+
 def zscore_log(x):
     y = np.log1p(x / (np.median(x) + 1e-12))
     return (y - y.mean()) / (y.std() + 1e-12)
@@ -724,6 +783,8 @@ def main():
         action="store_true",
         help="Plot without on-bed cross-correlation / human reaction delay compensation (saves *_sync_no_delay.png)",
     )
+    p.add_argument("--no-contact-sync", action="store_true",
+                   help="use the previous force-guided xcorr / floor-impact sync instead of the contact-onset sync")
     p.add_argument("--no-plot", action="store_true", help="skip generating plots")
     p.add_argument("--no-show", action="store_true", help="save plot to file without opening interactive window")
     args = p.parse_args()
@@ -1025,6 +1086,64 @@ def main():
         if score < 0.5:
             print("[warn] weak correlation - check the plot, consider --dummy-tap-s or --offset")
 
+    # --- Contact-onset sync: dummy motion onset <-> pressure-mat unloading onset ---------
+    # One method for hardware and software triggers.  The force-guided xcorr / floor-impact
+    # lock above stays as a cross-check.
+    onset_info = detect_dummy_motion_onset_v2(dummy)
+    contact_radar_s = None
+    mat_onset_radar_s = None
+    if (pressure is not None and known_pressure_offset is not None
+            and pressure.events.get("unloading_onset_s") is not None):
+        mat_onset_radar_s = float(pressure.events["unloading_onset_s"]) + float(known_pressure_offset)
+    impact_lock_offset = offset if result.get("impact_refined") else None
+    if args.offset is None and not args.no_contact_sync and mat_onset_radar_s is not None \
+            and onset_info["onset_s"] is not None:
+        flags = []
+        crosscheck_offset = offset
+        crosscheck_method = result.get("method")
+        contact_offset = mat_onset_radar_s - MAT_ONSET_DELAY_S - onset_info["onset_s"]
+        if onset_info["moving_at_start"]:
+            if impact_lock_offset is not None:
+                offset = float(impact_lock_offset)
+                method = "floor_impact_lock (dummy moving at record start)"
+            else:
+                offset = float(contact_offset)
+                method = "mat_contact_onset (onset may precede the record)"
+            flags.append("dummy already moving at record start (late software click?)")
+        else:
+            offset = float(contact_offset)
+            method = "mat_contact_onset"
+        diff = None
+        if impact_lock_offset is not None:
+            diff = float(offset - impact_lock_offset)
+            if abs(diff) > CROSSCHECK_TOL_S:
+                flags.append(f"floor-impact lock differs by {diff:+.2f} s")
+        contact_radar_s = offset + float(onset_info["onset_s"])
+        result.update(
+            method=method,
+            crosscheck_method=crosscheck_method,
+            crosscheck_offset_s=round(float(crosscheck_offset), 4),
+            impact_lock_offset_s=round(float(impact_lock_offset), 4) if impact_lock_offset is not None else None,
+            impact_lock_minus_contact_s=round(-diff, 4) if diff is not None else None,
+            dummy_motion_onset_s=round(float(onset_info["onset_s"]), 4),
+            dummy_moving_at_record_start=bool(onset_info["moving_at_start"]),
+            mat_unloading_onset_radar_s=round(mat_onset_radar_s, 4),
+            mat_onset_delay_s=MAT_ONSET_DELAY_S,
+            contact_radar_s=round(contact_radar_s, 4),
+            trigger_minus_contact_s=round(-float(onset_info["onset_s"]), 4),
+            flags=flags,
+        )
+        if force_contact_s is not None:
+            result["trigger_minus_force_contact_s"] = round(float(offset - force_contact_s), 4)
+        if "dummy_floor_impact_s" in result:
+            result["dummy_floor_impact_radar_s"] = round(offset + float(result["dummy_floor_impact_s"]), 4)
+        print(
+            f"Sync   (Radar<->Dummy): CONTACT-ONSET T0={offset:+.3f}s [{method}] "
+            f"(mat unloading {mat_onset_radar_s:.3f}s - {MAT_ONSET_DELAY_S:.3f}s = dummy onset "
+            f"{onset_info['onset_s']:+.3f}s in CrashSoft time; cross-check {crosscheck_method} "
+            f"{crosscheck_offset:+.3f}s)" + ("".join(f"\n   [flag] {f}" for f in flags))
+        )
+
     result.update(
         offset_s=round(offset, 4),
         crashsoft_T0_in_radar_time_s=round(offset, 4),
@@ -1184,8 +1303,12 @@ def main():
     show_xcorr_panel = (lags is not None) and (result.get("method") == "xcorr")
     n_rows = (4 if has_p else 2) + (1 if has_f else 0) + (1 if show_xcorr_panel else 0)
     use_dummy_ref = (args.time_ref == "dummy")
-    use_force_t0 = (force_contact_s is not None) and (args.offset is None)
-    plot_zero_radar_s = float(force_contact_s) if use_force_t0 else float(offset)
+    use_contact_t0 = contact_radar_s is not None
+    use_force_t0 = (not use_contact_t0) and (force_contact_s is not None) and (args.offset is None)
+    if use_contact_t0:
+        plot_zero_radar_s = float(contact_radar_s)
+    else:
+        plot_zero_radar_s = float(force_contact_s) if use_force_t0 else float(offset)
     t_shift = -plot_zero_radar_s if use_dummy_ref else 0.0
     fig, ax = plt.subplots(
         n_rows, 1, figsize=(13, 3.0 * n_rows),
@@ -1316,7 +1439,8 @@ def main():
         row_idx += 1
 
     # Draw T0 and radar event lines on all time-series panels
-    t0_base = "T0: Force Contact (0.00s)" if use_force_t0 else "T0: Back Trigger (0.00s)"
+    t0_base = ("T0: Contact (0.00s)" if use_contact_t0
+               else "T0: Force Contact (0.00s)" if use_force_t0 else "T0: Back Trigger (0.00s)")
     t0_put_right = (0.0 - x_min) < 0.35
     t0_label = f" {t0_base}" if t0_put_right else f"{t0_base} "
     t0_ha = "left" if t0_put_right else "right"
@@ -1351,7 +1475,9 @@ def main():
         ax_xc.legend(loc="lower left", bbox_to_anchor=(0.0, 1.01), fontsize=8, ncol=2, frameon=False)
         ax_xc.grid(True, alpha=0.25)
     else:
-        xlabel_dummy = "Time Relative to Robot Contact T0 [s]" if use_force_t0 else "Time Relative to Dummy Back Trigger T0 [s]"
+        xlabel_dummy = ("Time Relative to Contact T0 [s]" if use_contact_t0
+                        else "Time Relative to Robot Contact T0 [s]" if use_force_t0
+                        else "Time Relative to Dummy Back Trigger T0 [s]")
         ax[-1].set_xlabel(xlabel_dummy if use_dummy_ref else "Radar Time [s]")
 
     for a_ in ax:
