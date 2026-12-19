@@ -35,6 +35,11 @@ TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 HIC_LIMIT, NIJ_LIMIT = 700.0, 1.0                     # FMVSS 208, Hybrid III 50th male
 
 
+def num(s):
+    """CSV cell -> float, or None for an empty cell (value not reported)."""
+    return float(s) if s not in (None, "") else None
+
+
 def load():
     m = {int(r["trial"]): r for r in csv.DictReader(open(METRICS, encoding="utf-8"))}
     s = {int(r["trial"]): r for r in csv.DictReader(open(SETUPS, encoding="utf-8"))}
@@ -43,13 +48,16 @@ def load():
         if st["valid"] != "1" or n not in m:
             continue
         r = m[n]
+        measured = r["omega_source"].startswith("measured")
+        a = num(r["peak_head_alpha_rad_s2"])
         trials.append(dict(
             n=n, setup=st["setup"], bed=float(st["bed_height_cm"]), sheet=st["sheet"], push=st["push"],
             feet=st["feet"], trigger=st["trigger"], fall=r["fall"] == "1",
             peak_g=float(r["peak_head_acc_g"]), hic=float(r["hic15"]), nij=float(r["nij"]),
             un=float(r["peak_upper_neck_F_N"]) / 1e3, ln=float(r["peak_lower_neck_F_N"]) / 1e3,
-            w=float(r["peak_head_omega_rad_s"]), a=float(r["peak_head_alpha_rad_s2"]) / 1e3,
-            w_measured=r["omega_source"].startswith("measured")))
+            w_pre=num(r.get("peak_head_omega_pre_impact_rad_s")),
+            a_meas=a / 1e3 if (measured and a is not None) else None,   # α only where a gyro measured it
+            w_measured=measured))
     return trials
 
 
@@ -101,6 +109,8 @@ def strip(ax, info, X, key, title, ylabel, log=False, limit=None, limit_lbl=None
         jit = (rng.random(len(ts)) - 0.5) * 0.42
         for t, j in zip(ts, jit):
             v = t[key]
+            if v is None:                                 # not reported for this trial
+                continue
             if log:
                 v = max(v, 0.3)
             mk = "^" if (marker_by and not t[marker_by]) else "o"
@@ -108,7 +118,7 @@ def strip(ax, info, X, key, title, ylabel, log=False, limit=None, limit_lbl=None
                 ax.scatter(X[S] + j, v, s=34, marker=mk, color=c, edgecolor="white", linewidth=1.0, zorder=3)
             else:
                 ax.scatter(X[S] + j, v, s=30, marker=mk, facecolor="none", edgecolor="#9a9a9a", linewidth=1.1, zorder=2)
-        vals = [t[key] for t in ts if t["fall"]] if falls_only_median else [t[key] for t in ts]
+        vals = [t[key] for t in ts if t[key] is not None and (t["fall"] or not falls_only_median)]
         if vals:
             med = float(np.median(vals))
             ax.plot([X[S] - 0.3, X[S] + 0.3], [med, med], color=TEXT, lw=2.0, solid_capstyle="round", zorder=4)
@@ -210,9 +220,9 @@ def main():
           limit_lbl="limit 1.0")
     strip(fig.add_subplot(gs[2, 0]), info, X, "un", "e. Peak upper neck force |F|", "kN")
     strip(fig.add_subplot(gs[2, 1]), info, X, "ln", "f. Peak lower neck force |F|", "kN")
-    strip(fig.add_subplot(gs[2, 2]), info, X, "w", "g. Peak head angular velocity |ω|", "rad/s", marker_by="w_measured")
-    strip(fig.add_subplot(gs[2, 3]), info, X, "a", "h. Peak head angular acceleration |α|", "krad/s²",
+    strip(fig.add_subplot(gs[2, 2]), info, X, "w_pre", "g. Peak head |ω| before first impact", "rad/s",
           marker_by="w_measured")
+    strip(fig.add_subplot(gs[2, 3]), info, X, "a_meas", "h. Peak head |α| (gyro trials only)", "krad/s²")
 
     numbers_table(fig.add_subplot(gs[3, 1:3]), info)
 
@@ -222,15 +232,16 @@ def main():
         Line2D([], [], marker="o", ls="", markerfacecolor="none", markeredgecolor="#9a9a9a", markersize=8, label="no fall"),
         Line2D([], [], color=TEXT, lw=2.0, label="median of the falls"),
         Line2D([], [], marker="^", ls="", color="#9a9a9a", markeredgecolor="white", markersize=9,
-               label="triangle (g, h only): ω/α estimated, no 3-axis gyro"),
+               label="triangle (g only): ω estimated, no 3-axis gyro"),
     ]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.958), ncol=5, frameon=False,
                fontsize=9, labelcolor=TEXT)
     fig.suptitle("Fall trials by setup — bed height (with feet on / off the floor) × sheet  ·  one dot per trial", fontsize=16,
                  fontweight="bold", color=TEXT, y=0.985)
-    fig.text(0.05, 0.008, "Fall = peak head resultant ≥ 7 g. Trial17 excluded (invalid). Crossed-out rows of TrialsNotes.pdf "
-             "have no recordings. Head ω/α are estimated for trials 1–50 (peaks underestimated ≈0.6×) and measured for "
-             "51–62. All metrics come from the dummy alone (no radar/dummy synchronisation).",
+    fig.text(0.05, 0.004, "Fall = peak head resultant ≥ 7 g. Trial17 excluded (invalid). Crossed-out rows of TrialsNotes.pdf "
+             "have no recordings.\ng: peak |ω| before first impact (head |a| > 3 g), falls only, estimated without a gyro "
+             "(trials 11–44) and measured for 51–62; it is a median 50% of the true peak on gyro falls (range 12–69%). "
+             "h: measured only (51–62). All metrics come from the dummy alone (no radar/dummy synchronisation).",
              fontsize=7.5, color=TEXT2)
     fig.savefig(OUT, dpi=130, facecolor="white")
     print(f"saved {OUT}")
