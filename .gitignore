@@ -28,3 +28,5 @@ recordings/*/dummy/*.csv
 .github
 # macOS Finder metadata
 .DS_Store
+# y-limit cache written by new_graphs/make_head_neck_graphs.py
+new_graphs/panel_ranges.json
