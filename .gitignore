@@ -26,3 +26,5 @@ recordings/*/dummy/*.csv
 
 
 .github
+# macOS Finder metadata
+.DS_Store

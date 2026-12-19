@@ -23,7 +23,9 @@ Writes two PNGs per trial into  new_graphs/graphs/ :
       every trial, also with --trials (per-trial ranges cached in panel_ranges.json).
       Right column (zoom around the head peak): y-axes follow the data.
 
-It also writes  new_graphs/head_neck_metrics.csv  (one row per trial).
+It also writes  new_graphs/head_neck_metrics.csv  (one row per trial). peak_head_omega_rad_s and
+peak_head_alpha_rad_s2 hold measured gyro values only (empty otherwise, see omega_measured);
+peak_head_omega_pre_impact_rad_s is measured or estimated (falls only, see omega_source).
 
 Usage (from the project root):
     python new_graphs/make_head_neck_graphs.py              # all trials
@@ -71,11 +73,20 @@ Head acceleration "average": the three head channels are orthogonal axes of ONE 
 Neck forces "average": per load cell, the vector resultant of Fx, Fy, Fz (CFC 1000).
 
 Angular velocity where no gyro was recorded (trials 1-50):
-  * Trials with a floor impact (head peak >= 7 g): ridge regression trained on the
-    trials that have a 3-axis gyro AND a floor impact. Inputs: the gravity-tilt rate
-    below, the rate of change of the low-passed head/thorax accelerations, and the
-    upper/lower neck moments. Leave-one-trial-out check on 51-62: correlation with the
-    real gyro r ~ 0.85, but peaks are underestimated (~0.6x of measured).
+  * Trials with a floor impact (head peak >= 7 g): estimated only BEFORE THE FIRST IMPACT
+    (first sample with head |a| > 3 g, minus 20 ms; this usually fires when the body lands,
+    0.08-0.5 s before the head strike). Fusion of two estimates, both trained on the trials
+    that have a 3-axis gyro AND a floor impact:
+      omega = lowpass_1Hz(ridge regression) + highpass_1Hz(integral of alpha_neck)
+    - ridge regression: inputs are the gravity-tilt rate below, the rate of change of the
+      low-passed head/thorax accelerations and the upper/lower neck moments;
+    - alpha_neck = [Mx My Mz Fx Fy Fz] (upper neck EK6264N) @ W: before the first impact the
+      upper-neck load is the only load with a moment about the head's centre of mass.
+    Leave-one-trial-out on the gyro falls, fall phase: peak est/gyro median 1.19 (0.60-1.38),
+    r 0.88 (regression alone: 1.41 (0.70-3.47), r 0.69); see omega_fusion.py. After the first
+    impact an unmeasured floor force acts on the head, so nothing is estimated there, and the
+    peak before the first impact is only a median 50% (range 12-69%) of the true overall peak
+    on the gyro falls. The overall peak and the angular acceleration are not reported.
   * Trials without a floor impact: gravity-tilt kinematics, no training. The absolute
     gravity vector in the head frame is recovered with a sphere fit (|f + f0| = 1 g during
     quiet phases); its unit vector u then turns with w_perp = -(u x du/dt). Only rotation
@@ -151,6 +162,14 @@ FALL_THRESHOLD_G = 7.0                                # same fall criterion as s
 # --- angular-velocity estimation ----------------------------------------------------------
 FS_MODEL = 1000.0                                     # model sample rate [Hz]
 RIDGE_LAMBDA = 1e-3
+IMPACT_G = 3.0                                        # head |a| above this = first impact
+IMPACT_PAD_S = 0.02                                   # fall phase ends this long before it
+FUSION_EDGE = 50                                      # samples skipped at the start (filter edge)
+FUSION_CROSSOVER_HZ = 1.0
+FUSION_ALPHA_LP_HZ = 50.0
+PRE_IMPACT_LABEL = "peak |ω| before first impact"
+PRE_IMPACT_NOTE = "median 50% of the true peak on gyro falls, range 12–69%"
+SETUPS_CSV = HERE / "trial_setups.csv"
 
 C_HEAD, C_UN, C_LN, C_W = "#d62728", "#1f77b4", "#2ca02c", "#9467bd"
 
@@ -330,16 +349,13 @@ def omega_features(rec: dict) -> np.ndarray:
 
 
 class OmegaModel:
-    """Ridge regression w = X B, trained on fall trials that have a 3-axis head gyro."""
+    """Ridge regression w = X B, trained on fall trials that have a 3-axis head gyro, plus the
+    neck load cell -> head angular acceleration map W used by the fall-phase fusion."""
 
     def __init__(self):
         self.B = None
         self.trained_on: list[int] = []
-        self.k_alpha = None          # peak |alpha| [rad/s^2] per g of peak head |a| (falls)
-
-    def fit_alpha(self, pairs: list[tuple[float, float]]):
-        a = np.array(pairs)
-        self.k_alpha = float(np.sum(a[:, 0] * a[:, 1]) / np.sum(a[:, 0] ** 2))
+        self.W_neck = None           # 6 x 3: [Mx My Mz Fx Fy Fz] (upper neck) -> alpha, gyro frame
 
     def fit(self, samples: list[tuple[int, np.ndarray, np.ndarray]]):
         X = np.vstack([s[1] for s in samples])
@@ -355,6 +371,49 @@ class OmegaModel:
 def gyro_target(rec: dict) -> np.ndarray | None:
     g = to_model_rate(rec, HEAD_GYRO)
     return None if g is None else _lp(g, 10.0)
+
+
+# --- fall-phase fusion: regression + neck load cell (validated in omega_fusion.py) --------
+def fusion_inputs(rec: dict) -> dict:
+    """Model-rate (1 kHz) head acceleration [g] and upper-neck forces / moments, plus the
+    regression features X."""
+    return dict(head_g=to_model_rate(rec, HEAD_ACC) / G0,
+                F=to_model_rate(rec, UPPER_NECK_F),
+                Mm=to_model_rate(rec, UPPER_NECK_M),
+                X=omega_features(rec))
+
+
+def first_impact(head_g: np.ndarray) -> tuple[int, int | None]:
+    """(end of the fall phase, index of the first impact) at the model rate. First impact =
+    first sample with head |a| > IMPACT_G; the fall phase ends IMPACT_PAD_S before it."""
+    hit = np.where(np.linalg.norm(head_g, axis=1) > IMPACT_G)[0]
+    hit = hit[hit > FUSION_EDGE]
+    if not len(hit):
+        return len(head_g) - FUSION_EDGE, None
+    return int(hit[0] - IMPACT_PAD_S * FS_MODEL), int(hit[0])
+
+
+def neck_design(d: dict) -> np.ndarray:
+    return np.c_[_lp(d["Mm"], FUSION_ALPHA_LP_HZ, order=4), _lp(d["F"], FUSION_ALPHA_LP_HZ, order=4)]
+
+
+def fit_neck(train: list[dict]) -> np.ndarray:
+    """Least-squares W (6 x 3) from gyro falls, fall phase only; each dict also needs 'gyro'."""
+    X, Y = [], []
+    for d in train:
+        e, _ = first_impact(d["head_g"])
+        X.append(neck_design(d)[FUSION_EDGE:e])
+        Y.append(np.gradient(_lp(d["gyro"], FUSION_ALPHA_LP_HZ, order=4), 1.0 / FS_MODEL, axis=0)[FUSION_EDGE:e])
+    return np.linalg.lstsq(np.vstack(X), np.vstack(Y), rcond=None)[0]
+
+
+def fused_omega(d: dict, W: np.ndarray, model: OmegaModel, fc: float = FUSION_CROSSOVER_HZ):
+    """Fall-phase angular velocity (gyro frame), samples [0, end of fall phase).
+    Returns (fused, regression over the same samples)."""
+    e, _ = first_impact(d["head_g"])
+    w_reg = model.predict(d["X"])[:e]
+    w_neck = np.cumsum(neck_design(d)[:e] @ W, axis=0) / FS_MODEL
+    return _lp(w_reg, fc) + (w_neck - _lp(w_neck, fc)), w_reg
 
 
 # ==========================================================================================
@@ -383,45 +442,67 @@ def analyse(rec: dict, model: OmegaModel | None) -> dict:
     gyro = channels(rec, HEAD_GYRO)
     partial = [n for n in HEAD_GYRO if n in rec["names"]]
     edge = int(0.01 * fs)
+    t1k = t[:: int(round(fs / FS_MODEL))]
+    # first impact (falls): where the fall phase ends, for measured and estimated ω alike
+    r["t_first_impact"] = r["t_pre_end"] = None
+    if is_fall:
+        i_end, i_imp = first_impact(to_model_rate(rec, HEAD_ACC) / G0)
+        if i_imp is not None:
+            r["t_first_impact"], r["t_pre_end"] = float(t1k[i_imp]), float(t1k[i_end])
+    r["omega_fused"] = False
     if gyro is not None:
         w = cfc_filter(zero_pre_trigger(gyro, t), fs, 180)
         r.update(omega=w, omega_t=t, omega_source="measured (3-axis gyro)", omega_measured=True,
                  omega_frame="gyro x/y/z")
     else:
-        t1k = t[:: int(round(fs / FS_MODEL))]
-        if is_fall and model is not None and model.B is not None:
-            w = model.predict(omega_features(rec))
-            src = f"estimated: regression (trained on gyro trials {_ranges(model.trained_on)})"
+        if (is_fall and r["t_first_impact"] is not None and model is not None and model.B is not None
+                and model.W_neck is not None):
+            w, _ = fused_omega(fusion_inputs(rec), model.W_neck, model)
+            src = ("estimated before first impact: neck load cell + regression fusion "
+                   f"(trained on gyro falls {_ranges(model.trained_on)})")
             frame = "gyro x/y/z (estimated)"
+            r["omega_fused"] = True
         else:
             w = tilt_omega(to_model_rate(rec, HEAD_ACC))
             src = "estimated: gravity-tilt kinematics of head accelerometer"
             frame = "head-accelerometer frame (estimated)"
-        r.update(omega=w, omega_t=t1k, omega_source=src, omega_measured=False, omega_frame=frame)
+        r.update(omega=w, omega_t=t1k[: len(w)], omega_source=src, omega_measured=False, omega_frame=frame)
         edge = int(0.01 * FS_MODEL)
         if partial:
             r["omega_partial"] = (partial, cfc_filter(zero_pre_trigger(channels(rec, partial), t), fs, 180))
     r["omega_res"] = np.linalg.norm(r["omega"], axis=1)
 
-    dt_w = float(np.median(np.diff(r["omega_t"])))
-    alpha = np.gradient(r["omega"], dt_w, axis=0)
-    ares = np.linalg.norm(alpha, axis=1)
-    ares[:edge] = 0.0
-    ares[-edge:] = 0.0                                 # filter edge effects at record ends
-    r["alpha_res"] = ares
-
     # ---- criteria ----
     r["hic"] = hic15(t, r["head_res_g"])
     r["nij"] = nij(r["un_F600"][:, 0], r["un_F600"][:, 2], r["un_M"][:, 1])
-    i_a = int(np.argmax(ares))
-    r["peak_alpha"] = (float(ares[i_a]), float(r["omega_t"][i_a]))
-    r["alpha_note"] = "measured gyro, CFC 180, d/dt" if r["omega_measured"] else "d/dt of estimated ω (low-motion trial)"
-    i_h0 = int(np.argmax(r["head_res_g"]))
-    if not r["omega_measured"] and is_fall and model is not None and model.k_alpha:
-        r["peak_alpha"] = (model.k_alpha * float(r["head_res_g"][i_h0]), float(t[i_h0]))
-        r["alpha_note"] = f"estimated: {model.k_alpha:.1f} rad/s² per g × peak head |a| (±~30%)"
-    i_w = int(np.argmax(r["omega_res"]))
-    r["peak_omega"] = (float(r["omega_res"][i_w]), float(r["omega_t"][i_w]))
+
+    # peak |ω| before the first impact: the like-for-like value for measured and estimated falls
+    r["peak_omega_pre"] = None
+    if r["t_pre_end"] is not None:
+        wt = r["omega_t"]
+        sel = np.nonzero((wt < r["t_pre_end"]) & (wt >= wt[0] + FUSION_EDGE / FS_MODEL))[0]
+        if len(sel):
+            i_p = sel[int(np.argmax(r["omega_res"][sel]))]
+            r["peak_omega_pre"] = (float(r["omega_res"][i_p]), float(wt[i_p]))
+
+    if r["omega_fused"]:
+        # Fall phase only: the overall peak (at or after impact) and α are not estimated.
+        r["alpha_res"] = None
+        r["peak_alpha"] = None
+        r["alpha_note"] = "not estimated without a gyro"
+        r["peak_omega"] = None
+    else:
+        dt_w = float(np.median(np.diff(r["omega_t"])))
+        ares = np.linalg.norm(np.gradient(r["omega"], dt_w, axis=0), axis=1)
+        ares[:edge] = 0.0
+        ares[-edge:] = 0.0                             # filter edge effects at record ends
+        r["alpha_res"] = ares
+        i_a = int(np.argmax(ares))
+        r["peak_alpha"] = (float(ares[i_a]), float(r["omega_t"][i_a]))
+        r["alpha_note"] = ("measured gyro, CFC 180, d/dt" if r["omega_measured"]
+                           else "d/dt of estimated ω (low-motion trial)")
+        i_w = int(np.argmax(r["omega_res"]))
+        r["peak_omega"] = (float(r["omega_res"][i_w]), float(r["omega_t"][i_w]))
     i_h = int(np.argmax(r["head_res_g"]))
     r["peak_head"] = (float(r["head_res_g"][i_h]), float(t[i_h]))
     return r
@@ -495,9 +576,12 @@ def redraw_dummy_panel(fig, r: dict, title_suffix: str) -> float | None:
 
     ax_w = ax.twinx()
     ax_w.spines["right"].set_position(("axes", 1.075))
-    w_lbl = "Head |ω| [rad/s] " + ("(gyro)" if r["omega_measured"] else "(estimated)")
+    w_lbl = "Head |ω| [rad/s] " + ("(gyro)" if r["omega_measured"] else
+                                   "(estimated, before first impact)" if r["omega_fused"] else "(estimated)")
     l4, = ax_w.plot(r["omega_t"] + shift, r["omega_res"], lw=1.3, color=C_W,
                     ls="-" if r["omega_measured"] else "--", label=w_lbl)
+    if r["omega_fused"]:
+        ax_w.axvline(r["t_first_impact"] + shift, color=C_W, ls=":", lw=1.0, alpha=0.85)
     ax_w.set_ylabel("Head |ω| [rad/s]", color=C_W, fontsize=8)
     ax_w.tick_params(axis="y", labelcolor=C_W, labelsize=8)
     ax_w.set_ylim(bottom=0.0)
@@ -621,7 +705,7 @@ def group_ylims(entries: list[dict]) -> dict[bool, tuple[list[tuple[float, float
 
 # --- per-trial panel ranges, cached so a --trials subset still uses all-trial limits -------
 RANGES_CACHE = HERE / "panel_ranges.json"
-RANGES_VERSION = 1                       # bump when analyse() changes what is plotted
+RANGES_VERSION = 2                       # bump when analyse() changes what is plotted
 
 
 def _range_entry(xls: Path, r: dict) -> dict:
@@ -671,7 +755,8 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
     gs = fig.add_gridspec(7, 2, height_ratios=[1, 1, 1, 1, 1, 1, 0.75], width_ratios=[2.3, 1],
                           hspace=0.62, wspace=0.12, top=0.945, bottom=0.05)
     titles = ["1. Head Linear Acceleration (CFC 1000)",
-              f"2. Head Angular Velocity — {r['omega_source']}",
+              "2. Head Angular Velocity — " + (f"estimated, {PRE_IMPACT_LABEL} ({PRE_IMPACT_NOTE})"
+                                                if r["omega_fused"] else r["omega_source"]),
               "3. Upper Neck Forces (EK6264N, CFC 1000)",
               "4. Upper Neck Moments (EK6264N, CFC 600)",
               "5. Lower Neck Forces (EX5089, CFC 1000)",
@@ -689,6 +774,9 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
             for k, c in enumerate(comp_c):
                 a.plot(wt, r["omega"][:, k], lw=0.8, color=c, ls=ls_w, alpha=0.8, label=f"ω{'xyz'[k]}")
             a.plot(wt, r["omega_res"], lw=1.3, color=C_W, ls=ls_w, label="|ω| resultant")
+            if r["t_first_impact"] is not None:
+                a.axvline(r["t_first_impact"] + sh, color=C_W, ls=":", lw=1.1,
+                          label=f"first impact (head |a| > {IMPACT_G:g} g)")
             if "omega_partial" in r:
                 names, wp = r["omega_partial"]
                 for k, n in enumerate(names):
@@ -726,7 +814,8 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
         # y-limits of the zoom from the data inside the zoom window
         ys = [ln.get_ydata()[(ln.get_xdata() >= zoom[0]) & (ln.get_xdata() <= zoom[1])]
               for ln in a_zoom.get_lines() if len(ln.get_xdata()) > 2]
-        ys = np.concatenate([y for y in ys if len(y)]) if ys else np.array([0.0])
+        ys = [y for y in ys if len(y)]
+        ys = np.concatenate(ys) if ys else np.array([0.0])
         lo, hi = float(np.nanmin(ys)), float(np.nanmax(ys))
         pad = 0.08 * (hi - lo + 1e-9)
         a_zoom.set_ylim(lo - pad, hi + pad)
@@ -740,15 +829,23 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
 
     at = fig.add_subplot(gs[6, :])
     at.axis("off")
-    pa, ta = r["peak_alpha"]
     rows = [
         ["HIC15", f"{h:.1f}", f"{t1 + sh:.4f} – {t2 + sh:.4f} s ({(t2 - t1) * 1000:.1f} ms)",
          "computed on the head resultant |a| (below)"],
         ["Peak head |a|", f"{r['peak_head'][0]:.1f} g", f"{r['peak_head'][1] + sh:.4f} s",
          "resultant √(ax²+ay²+az²) of all 3 head axes (magnitude, not a mean)"],
-        ["Peak angular acceleration |α|", f"{pa:.0f} rad/s²", f"{ta + sh:.4f} s", r["alpha_note"]],
-        ["Peak angular velocity |ω|", f"{r['peak_omega'][0]:.2f} rad/s", f"{r['peak_omega'][1] + sh:.4f} s",
-         r["omega_source"]],
+        ["Peak angular acceleration |α|"] + (
+            [f"{r['peak_alpha'][0]:.0f} rad/s²", f"{r['peak_alpha'][1] + sh:.4f} s"] if r["peak_alpha"] else ["–", "–"])
+        + [r["alpha_note"]],
+    ]
+    if r["peak_omega"] is not None:
+        rows.append(["Peak angular velocity |ω|", f"{r['peak_omega'][0]:.2f} rad/s",
+                     f"{r['peak_omega'][1] + sh:.4f} s", r["omega_source"]])
+    if r["peak_omega_pre"] is not None:
+        rows.append([PRE_IMPACT_LABEL[0].upper() + PRE_IMPACT_LABEL[1:], f"{r['peak_omega_pre'][0]:.2f} rad/s",
+                     f"{r['peak_omega_pre'][1] + sh:.4f} s",
+                     ("estimated; " if r["omega_fused"] else "measured; ") + PRE_IMPACT_NOTE])
+    rows += [
         ["Nij (upper neck)", f"{nj['value']:.3f}", f"{nj['mode']} at {t[i_n]:.4f} s",
          "  ".join(f"{k}={v:.3f}" for k, v in nj["modes"].items())],
     ]
@@ -767,17 +864,23 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
             cell.PAD = 0.03
     x_left = 0.5 - sum(col_w) / 2
     at.text(x_left, 1.02, "7. Injury Criteria", fontweight="bold", fontsize=12, transform=at.transAxes, va="bottom")
-    at.text(0.5, -0.30, "Nij: Hybrid III 50th intercepts (Fzc 6806 / 6160 N, Myc 310 / 135 Nm), M_oc = My − 0.01778·Fx, "
-            "SAE J211 sign convention assumed (Fz > 0 tension, My > 0 flexion).  "
-            f"Angular velocity frame: {r['omega_frame']}.", fontsize=7.5, transform=at.transAxes, va="top", ha="center",
-            color="0.3")
+    notes = ["Nij: Hybrid III 50th intercepts (Fzc 6806 / 6160 N, Myc 310 / 135 Nm), M_oc = My − 0.01778·Fx, "
+             "SAE J211 sign convention assumed (Fz > 0 tension, My > 0 flexion).  "
+             f"Angular velocity frame: {r['omega_frame']}."]
+    if r["omega_fused"]:
+        notes.append(f"Angular velocity {r['omega_source']}; nothing is estimated after the first impact.")
     if ylim_note:
-        at.text(0.5, -0.40, ylim_note, fontsize=7.5, transform=at.transAxes, va="top", ha="center", color="0.3")
+        notes.append(ylim_note)
     if shift is not None:
-        at.text(0.5, -0.50, "T0 = contact: the dummy's motion onset, placed on the laptop clock via the pressure-mat "
-                f"unloading onset minus {sdr.MAT_ONSET_DELAY_S:.3f} s (same sync for hardware and software triggers).",
-                fontsize=7.5, transform=at.transAxes, va="top", ha="center", color="0.3")
-
+        notes.append("T0 = contact: the dummy's motion onset, placed on the laptop clock via the pressure-mat "
+                     f"unloading onset minus {sdr.MAT_ONSET_DELAY_S:.3f} s (same sync for hardware and software triggers).")
+    y0 = -0.30 - 0.22 * max(0, len(rows) - 5)              # one table row lower per extra row
+    for k, txt in enumerate(notes):
+        at.text(0.5, y0 - 0.10 * k, txt, fontsize=7.5, transform=at.transAxes, va="top", ha="center", color="0.3")
+    if r.get("zero_may_include_motion"):
+        at.text(0.5, y0 - 0.02 - 0.10 * len(notes), "Software trigger and the dummy was probably already moving at the "
+                "record start: the 0.1 s pre-trigger zero of every channel may include motion (offsets in a, F, M and ω).",
+                fontsize=8, transform=at.transAxes, va="top", ha="center", color="#b8282a", fontweight="bold")
     fig.suptitle(f"{trial_name} — Head & Neck Injury Assessment{title_suffix}", fontsize=15, fontweight="bold", y=0.99)
     fig.savefig(out_png, dpi=130, bbox_inches="tight", pad_inches=0.35)
     plt.close(fig)
@@ -785,9 +888,23 @@ def make_set2(trial_name: str, r: dict, shift: float | None, out_png: Path, titl
 # ==========================================================================================
 # Main
 # ==========================================================================================
+def trigger_types() -> dict[int, str]:
+    """Trial -> 'software' / 'hardware' from trial_setups.csv (transcribed TrialsNotes)."""
+    if not SETUPS_CSV.exists():
+        return {}
+    with open(SETUPS_CSV, newline="", encoding="utf-8") as f:
+        return {int(row["trial"]): row["trigger"] for row in csv.DictReader(f)}
+
+
+def pre_trigger_motion(rec: dict) -> bool:
+    """sync_dummy_radar's moving_at_start: the dummy was probably already moving when the file
+    starts (late software click), so the 0.1 s pre-trigger zero of every channel may include motion."""
+    return bool(sdr.detect_dummy_motion_onset_v2(to_dummydata(rec))["moving_at_start"])
+
+
 def train_omega_model(trials) -> OmegaModel:
     model = OmegaModel()
-    samples, alpha_pairs = [], []
+    samples, neck = [], []
     for num, _d, xls in trials:
         rec = load_crashsoft_xls(xls)
         y = gyro_target(rec)
@@ -797,16 +914,16 @@ def train_omega_model(trials) -> OmegaModel:
                                               1.0 / float(np.median(np.diff(rec["time"]))), 1000), axis=1).max() / G0
         if head_peak < FALL_THRESHOLD_G:
             continue
-        X = omega_features(rec)
-        n = min(len(X), len(y))
-        samples.append((num, X[:n], y[:n]))
-        r = analyse(rec, None)
-        alpha_pairs.append((r["peak_head"][0], r["peak_alpha"][0]))
+        d = fusion_inputs(rec)
+        n = min(len(d["X"]), len(y))
+        samples.append((num, d["X"][:n], y[:n]))
+        d["gyro"] = to_model_rate(rec, HEAD_GYRO)
+        neck.append(d)
     if samples:
         model.fit(samples)
-        model.fit_alpha(alpha_pairs)
-        print(f"Peak angular acceleration scale for estimated falls: {model.k_alpha:.1f} rad/s^2 per g")
-        print(f"Angular-velocity model trained on gyro fall trials: {_ranges(model.trained_on)}")
+        model.W_neck = fit_neck(neck)
+        print(f"Angular-velocity model (regression + neck fusion) trained on gyro fall trials: "
+              f"{_ranges(model.trained_on)}")
     else:
         print("No 3-axis gyro fall trials found: estimated trials use gravity-tilt only.")
     return model
@@ -834,6 +951,8 @@ def main():
     if METRICS_CSV.exists():
         with open(METRICS_CSV, newline="", encoding="utf-8") as f:
             rows = [row for row in csv.DictReader(f) if int(row["trial"]) not in {x[0] for x in todo}]
+    new_rows = []
+    triggers = trigger_types()
 
     for num, trial_dir, xls in todo:
         name = trial_dir.name
@@ -841,6 +960,10 @@ def main():
         print(f"\n=== {name} ({xls.name})")
         rec = load_crashsoft_xls(xls)
         r = analyse(rec, model)
+        r["zero_may_include_motion"] = triggers.get(num) == "software" and pre_trigger_motion(rec)
+        if r["zero_may_include_motion"]:
+            print("   [flag] software trigger, dummy probably moving at record start: "
+                  "pre-trigger zero may include motion")
         shift = None
         if not args.skip_set1:
             try:
@@ -856,22 +979,31 @@ def main():
         make_set2(name, r, shift, OUT_DIR / f"{name}_head_neck_injury.png", suffix, lims, note)
         print(f"   saved {name}_head_neck_injury.png")
         h, t1, t2 = r["hic"]
-        print(f"   HIC15={h:.1f}  peak|a|={r['peak_head'][0]:.1f} g  peak|alpha|={r['peak_alpha'][0]:.0f} rad/s^2  "
+        fmt = lambda pk, nd: None if pk is None else round(pk[0], nd)  # noqa: E731
+        print(f"   HIC15={h:.1f}  peak|a|={r['peak_head'][0]:.1f} g  peak|alpha|={fmt(r['peak_alpha'], 0)} rad/s^2  "
+              f"pre-impact peak|w|={fmt(r['peak_omega_pre'], 2)} rad/s  "
               f"Nij={r['nij']['value']:.3f} ({r['nij']['mode']})  omega: {r['omega_source']}")
-        rows.append(dict(trial=num, folder=name, dummy_file=xls.name, fall=int(r["is_fall"]),
+        new_rows.append(dict(trial=num, folder=name, dummy_file=xls.name, fall=int(r["is_fall"]),
                          peak_head_acc_g=round(r["peak_head"][0], 2), hic15=round(h, 2),
                          hic15_t1_s=round(t1, 5), hic15_t2_s=round(t2, 5),
-                         peak_head_omega_rad_s=round(r["peak_omega"][0], 3),
-                         peak_head_alpha_rad_s2=round(r["peak_alpha"][0], 1),
+                         # whole-record ω / α peaks: measured gyro only (estimates stay in the figures)
+                         omega_measured=int(r["omega_measured"]),
+                         peak_head_omega_rad_s=fmt(r["peak_omega"], 3) if r["omega_measured"] else None,
+                         peak_head_omega_pre_impact_rad_s=fmt(r["peak_omega_pre"], 3),
+                         t_first_impact_s=None if r["t_first_impact"] is None else round(r["t_first_impact"], 4),
+                         peak_head_alpha_rad_s2=fmt(r["peak_alpha"], 1) if r["omega_measured"] else None,
                          omega_source=r["omega_source"], nij=round(r["nij"]["value"], 4), nij_mode=r["nij"]["mode"],
                          peak_upper_neck_F_N=round(float(r["un_Fres"].max()), 1),
                          peak_lower_neck_F_N=round(float(r["ln_Fres"].max()), 1),
-                         t0_shift_s=None if shift is None else round(shift, 4)))
+                         t0_shift_s=None if shift is None else round(shift, 4),
+                         pre_trigger_zero_may_include_motion=int(r["zero_may_include_motion"])))
 
     save_ranges(ranges)
-    rows.sort(key=lambda d: int(d["trial"]))
+    rows = sorted(rows + new_rows, key=lambda d: int(d["trial"]))
+    # column order of a freshly analysed row; rows kept from an older CSV may lack new columns
+    fields = list(dict.fromkeys(k for row in new_rows + rows for k in row))
     with open(METRICS_CSV, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=fields, restval="")
         w.writeheader()
         w.writerows(rows)
     print(f"\nMetrics: {METRICS_CSV}")
